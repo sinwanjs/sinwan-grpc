@@ -1,6 +1,6 @@
 {
   "name": "sinwan-grpc",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "gRPC support package for sinwan-engine and sinwan-platform — implements GRPCProvider using @grpc/grpc-js",
   "author": "Mohammed Ben Cheikh",
   "licenseFilename": "LICENSE",
@@ -24,7 +24,7 @@
     "prepublishOnly": "bun run typecheck && bun run clean && bun run build"
   },
   "peerDependencies": {
-    "sinwan-engine": ">=1.1.0"
+    "sinwan-engine": ">=3.0.0"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.4",
@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
-    "sinwan-engine": "^1.1.0"
+    "sinwan-engine": "^3.0.1"
   },
   "files": [
     "dist",

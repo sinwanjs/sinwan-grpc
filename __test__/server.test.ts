@@ -20,7 +20,7 @@ import {
   type GRPCMethodConfig,
 } from "../src/server";
 import { createTestRuntime } from "./helpers";
-import type { Runtime } from "sinwan-engine";
+import type { GrpcContext, Runtime } from "sinwan-engine";
 
 const PROTO_PATH = new URL("./test.proto", import.meta.url).pathname;
 
@@ -1137,9 +1137,10 @@ describe("GRPCRouter", () => {
   describe("integration: grpc:call listener response", () => {
     test("grpc:call listener that responds triggers responseToGRPCError", async () => {
       // A grpc:call bus listener can reject a call by setting a response.
+      // The gRPC server always passes a GrpcContext to grpc:call listeners.
       const runtime = createTestRuntime();
       runtime.bus.on("grpc:call", (ctx) => {
-        ctx.json({ error: "blocked by middleware" }, 403);
+        (ctx as GrpcContext).json({ error: "blocked by middleware" }, 403);
       });
 
       router.grpc("test", makeServiceConfig());

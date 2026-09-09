@@ -27,7 +27,7 @@
 bun add sinwan-engine sinwan-grpc
 ```
 
-> **Requires [Bun](https://bun.sh) runtime and [sinwan-engine](https://www.npmjs.com/package/sinwan-engine) v1.0.0+.**
+> **Requires [Bun](https://bun.sh) runtime and [sinwan-engine](https://www.npmjs.com/package/sinwan-engine) v3.0.0+.**
 
 ## Quick Start
 
@@ -71,7 +71,7 @@ await app.listenGRPC({ port: 50051 });
 ## Development
 
 ```sh
-bun test          # Run all tests (214 tests across 14 files)
+bun test          # Run all tests (215 tests across 14 files)
 bun run typecheck # TypeScript type checking
 bun run build     # Build distributable
 ```

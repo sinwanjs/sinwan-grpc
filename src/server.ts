@@ -10,7 +10,7 @@
 
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
-import type { Context, Runtime } from "sinwan-engine";
+import type { GrpcContext, Runtime } from "sinwan-engine";
 import { GRPCHealthChecker, type GRPCHealthOptions } from "./health";
 import {
   type GRPCServerInterceptor,
@@ -70,17 +70,17 @@ export interface GRPCCallInfo {
 }
 
 export type GRPCHook = (
-  ctx: Context,
+  ctx: GrpcContext,
   info: GRPCCallInfo,
 ) => Promise<void> | void;
 
 export type GRPCAfterHook = (
-  ctx: Context,
+  ctx: GrpcContext,
   info: GRPCCallInfo & { durationMs: number },
 ) => Promise<void> | void;
 
 export type GRPCErrorHook = (
-  ctx: Context,
+  ctx: GrpcContext,
   error: unknown,
   info: GRPCCallInfo,
 ) => Promise<unknown | void> | unknown | void;
@@ -95,13 +95,13 @@ export interface GRPCHooks {
 }
 
 export type GRPCUnaryHandler<Request = unknown, Response = unknown> = (
-  ctx: Context,
+  ctx: GrpcContext,
   request: Request,
   call: grpc.ServerUnaryCall<Request, Response>,
 ) => Promise<Response | void> | Response | void;
 
 export type GRPCServerStreamHandler<Request = unknown, Response = unknown> = (
-  ctx: Context,
+  ctx: GrpcContext,
   request: Request,
   call: grpc.ServerWritableStream<Request, Response>,
 ) =>
@@ -111,12 +111,12 @@ export type GRPCServerStreamHandler<Request = unknown, Response = unknown> = (
   | AsyncIterable<Response>;
 
 export type GRPCClientStreamHandler<Request = unknown, Response = unknown> = (
-  ctx: Context,
+  ctx: GrpcContext,
   call: grpc.ServerReadableStream<Request, Response>,
 ) => Promise<Response | void> | Response | void;
 
 export type GRPCBidiStreamHandler<Request = unknown, Response = unknown> = (
-  ctx: Context,
+  ctx: GrpcContext,
   call: grpc.ServerDuplexStream<Request, Response>,
 ) =>
   | Promise<void | Iterable<Response> | AsyncIterable<Response>>
@@ -907,9 +907,9 @@ export class GRPCRouter {
     route: NormalizedMethodRoute,
     call: GRPCServerCallLike,
     request: unknown,
-    runHandler: (ctx: Context) => Promise<T> | T,
+    runHandler: (ctx: GrpcContext) => Promise<T> | T,
   ): Promise<T> {
-    const ctx = runtime.acquireContext();
+    const ctx = runtime.acquireGrpcContext();
     const info: GRPCCallInfo = {
       name: entry.name,
       package: entry.config.package,
@@ -984,7 +984,7 @@ export class GRPCRouter {
 
   private async emitCallStart(
     runtime: Runtime,
-    ctx: Context,
+    ctx: GrpcContext,
     info: GRPCCallInfo,
   ): Promise<void> {
     if (!runtime.bus.hasListeners("grpc:call")) return;
@@ -995,7 +995,7 @@ export class GRPCRouter {
   }
 
   private async runBeforeHooks(
-    ctx: Context,
+    ctx: GrpcContext,
     info: GRPCCallInfo,
     entry: GRPCRouteEntry,
     route: NormalizedMethodRoute,
@@ -1006,7 +1006,7 @@ export class GRPCRouter {
   }
 
   private async runAfterHooks(
-    ctx: Context,
+    ctx: GrpcContext,
     info: GRPCCallInfo,
     entry: GRPCRouteEntry,
     route: NormalizedMethodRoute,
@@ -1020,7 +1020,7 @@ export class GRPCRouter {
 
   private async emitCallFinish(
     runtime: Runtime,
-    ctx: Context,
+    ctx: GrpcContext,
     info: GRPCCallInfo & { durationMs: number },
   ): Promise<void> {
     if (!runtime.bus.hasListeners("grpc:finish")) return;
@@ -1031,7 +1031,7 @@ export class GRPCRouter {
 
   private async handleCallError(
     runtime: Runtime,
-    ctx: Context,
+    ctx: GrpcContext,
     error: unknown,
     info: GRPCCallInfo,
     entry: GRPCRouteEntry,
@@ -1177,7 +1177,7 @@ function isGRPCServerCredentials(
   );
 }
 
-function responseToGRPCError(ctx: Context): grpc.ServiceError {
+function responseToGRPCError(ctx: GrpcContext): grpc.ServiceError {
   const body = ctx.body as
     | { message?: unknown; error?: unknown }
     | string

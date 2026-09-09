@@ -1,5 +1,5 @@
 import {
-  Context,
+  GrpcContext,
   EventBus,
   ErrorHandler,
   HTTPRouter,
@@ -33,7 +33,7 @@ export function createMockServer(): Server<unknown> {
   return {} as Server<unknown>;
 }
 
-export { Context, EventBus, ErrorHandler };
+export { GrpcContext, EventBus, ErrorHandler };
 
 // ─── Test for helpers ──────────────────────────────────────
 
@@ -51,8 +51,8 @@ describe("helpers", () => {
     expect(typeof server).toBe("object");
   });
 
-  test("re-exports Context, EventBus, ErrorHandler", () => {
-    expect(Context).toBeDefined();
+  test("re-exports GrpcContext, EventBus, ErrorHandler", () => {
+    expect(GrpcContext).toBeDefined();
     expect(EventBus).toBeDefined();
     expect(ErrorHandler).toBeDefined();
   });

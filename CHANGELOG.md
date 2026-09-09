@@ -2,6 +2,36 @@
 
 All notable changes to **sinwan-grpc** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/) and sinwan-grpc adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-09-09 — GrpcContext Alignment
+
+Aligns the gRPC router with `sinwan-engine` 3.0 protocol-specific contexts. RPCs now acquire a `GrpcContext` from the runtime pool instead of the removed all-in-one `Context`.
+
+### Changed — Core
+
+- **`GRPCRouter`** (`src/server.ts`) — `runWithContext` calls `runtime.acquireGrpcContext()` (was `acquireContext()`). Handler, hook, and `grpc:call` / `grpc:finish` / `grpc:error` types now take `GrpcContext`.
+- **`responseToGRPCError`** — reads `ctx.body` / `ctx.statusCode` from `GrpcContext` (listeners still reject a call with `ctx.json(...)`).
+
+### Changed — Tests
+
+- `__test__/helpers.ts` — re-exports `GrpcContext` instead of `Context`.
+- `__test__/server.test.ts` — `grpc:call` listener is typed against `GrpcContext`.
+
+### Changed — Package
+
+- `package.json` — bumped to `0.2.0`; peer and dev dependency on `sinwan-engine` is `>=3.0.0` / `^3.0.1`.
+- `README.md` — documents the engine 3.0 requirement.
+
+### Compatibility
+
+- Requires `sinwan-engine` >= 3.0.0 (`GrpcContext` and `acquireGrpcContext()`).
+- TypeScript consumers who typed handlers as `Context` must switch to `GrpcContext`.
+
+### Coverage
+
+- `tsc --noEmit` passes with zero errors
+- `bun test` passes with 215/215 tests across 14 files
+- `src/server.ts` line coverage remains 100%
+
 ## [0.1.1] — 2026-08-03 — Thin Adapter (StepEngine Removed)
 
 Removes the `StepEngine` dependency so the gRPC router is a thin adapter over `@grpc/grpc-js` that drives Sinwan's `EventBus` directly. This aligns `sinwan-grpc` with `sinwan-engine` v1.1.0, where `StepEngine` was removed in favor of router-driven event flows.
