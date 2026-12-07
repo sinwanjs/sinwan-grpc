@@ -1,0 +1,37 @@
+# sinwan-grpc — compression
+
+> Source: src/compression.ts · Import: sinwan-grpc (`resolveCompressionOptions`, `GRPCCompressionConfig`) · Types: dist/compression.d.ts
+
+## Purpose
+
+Message compression for servers (`listenGRPC({ compression })`) and clients (`connectGRPC({ compression })`), as grpc-js channel options.
+
+## API
+
+- `GRPCCompressionConfig` — `{ algorithm?: GRPCCompressionAlgorithm ("identity" (default) | "deflate" | "gzip") }`.
+- `resolveCompressionOptions(config?)` → `{ "grpc.default_compression_algorithm": n }` (`{}` for identity).
+- `getCompressionAlgorithmValue(algorithm)` (internal) — the grpc-js enum value.
+
+## How it works
+
+The server merges the options into `new grpc.Server(...)`; the client into its channel options.
+
+## Examples
+
+```ts
+// any environment (Bun): the options produced for gzip
+import { resolveCompressionOptions } from "sinwan-grpc";
+
+console.log(JSON.stringify(resolveCompressionOptions({ algorithm: "gzip" }))); // {"grpc.default_compression_algorithm":2}
+console.log(resolveCompressionOptions({ algorithm: "identity" })); // {}
+```
+
+## Pitfalls
+
+- Every message is compressed once an algorithm is set (grpc-js has no minimum-size option).
+- Before 1.0.0: a `minSize` option existed but grpc-js ignored it.
+- Compression costs CPU; it pays off for large, repetitive messages only.
+
+## Related
+
+- llms.server.txt, llms.client.txt — where to pass it

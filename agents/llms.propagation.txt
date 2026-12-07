@@ -1,0 +1,56 @@
+# sinwan-grpc — propagation
+
+> Source: src/propagation.ts · Import: sinwan-grpc · Types: dist/propagation.d.ts
+
+## Purpose
+
+Carry the incoming call's deadline and selected metadata (request ids, auth) to the gRPC calls a handler makes downstream, without passing them by hand: the server stores them in an `AsyncLocalStorage` context, and a client interceptor adds them to outgoing calls.
+
+## API
+
+- `GRPCPropagationConfig` — `{ deadline?: boolean, metadata?: string[] | true }` (`true` = every key).
+- Server: `listenGRPC({ propagation })` runs each handler of that server inside `runWithPropagationContext({ deadline, metadata }, fn)`; `deadline` is the call's deadline (`call.getDeadline()`).
+- Client: `connectGRPC({ propagation })` adds `createPropagationInterceptor(config)`, which copies the listed metadata and the remaining deadline from the current context to the call.
+- `getPropagationContext()` → `GRPCPropagationContext` (`{ deadline?, metadata? }`) inside a handler; `extractDeadlineFromMetadata(metadata)` — reads a `grpc-timeout` entry (`"100m"`) as an absolute timestamp (for raw metadata: grpc-js removes `grpc-timeout` from a server call's `metadata`).
+
+## How it works
+
+The server stores the call's deadline and its incoming metadata. Any client with `propagation` called inside the handler's async scope picks them up.
+
+## Examples
+
+```ts
+// any environment (Bun): a front service forwards x-request-id to a back service
+import { Sinwan, type GrpcContext } from "sinwan-engine";
+import type * as grpc from "@grpc/grpc-js";
+import { getPropagationContext, sinwanGRPC } from "sinwan-grpc";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "chain.proto");
+writeFileSync(proto, `syntax = "proto3"; package chain.v1;
+service Front { rpc Get (Id) returns (Id); } service Back { rpc Get (Id) returns (Id); } message Id { string id = 1; }`);
+const back = await Sinwan.create();
+back.register(sinwanGRPC);
+back.grpc("back", { proto, package: "chain.v1", service: "Back", methods: { Get: (_ctx: GrpcContext, _req: object, call: grpc.ServerUnaryCall<object, { id: string }>) => ({ id: String(call.metadata.get("x-request-id")[0]) }) } });
+const deadlines: boolean[] = [];
+const backServer = await back.listenGRPC("back", { address: "127.0.0.1:0" });
+const backClient = back.connectGRPC({ proto, package: "chain.v1", service: "Back", address: `127.0.0.1:${backServer.port}`, propagation: { metadata: ["x-request-id"], deadline: true } });
+back.grpc("front", { proto, package: "chain.v1", service: "Front", methods: { Get: () => { deadlines.push(getPropagationContext()?.deadline !== undefined); return backClient.unary("Get", {}); } } });
+const frontServer = await back.listenGRPC("front", { address: "127.0.0.1:0", propagation: { metadata: ["x-request-id"], deadline: true } });
+const client = back.connectGRPC({ proto, package: "chain.v1", service: "Front", address: `127.0.0.1:${frontServer.port}` });
+console.log(JSON.stringify(await client.unary<object, { id: string }>("Get", {}, { metadata: { "x-request-id": "req-42" }, options: { deadline: Date.now() + 5000 } })), deadlines); // {"id":"req-42"} [ true ]
+client.close();
+backClient.close();
+await back.stop(true);
+```
+
+## Pitfalls
+
+- Only clients created with `propagation` forward anything; the context exists only while the handler's async work runs.
+- Before 1.0.0: the deadline was read from `call.metadata`, which grpc-js strips (it was always `undefined`), and the `propagation` of the last `listenGRPC` call applied to every server.
+
+## Related
+
+- llms.server.txt, llms.client.txt — `propagation` options

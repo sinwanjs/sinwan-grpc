@@ -10,14 +10,12 @@ import * as grpc from "@grpc/grpc-js";
 export type GRPCCompressionAlgorithm = "identity" | "deflate" | "gzip";
 
 export interface GRPCCompressionConfig {
-  /** Compression algorithm. Default: "identity" (no compression). */
-  algorithm?: GRPCCompressionAlgorithm;
   /**
-   * Minimum message size (bytes) before compression is applied.
-   * Maps to grpc.default_compression_level via min size heuristic.
-   * Only effective when algorithm is not "identity".
+   * Compression algorithm. Default: "identity" (no compression). Every
+   * message is compressed once an algorithm is set (grpc-js has no
+   * minimum-size option).
    */
-  minSize?: number;
+  algorithm?: GRPCCompressionAlgorithm;
 }
 
 const ALGORITHM_MAP: Record<GRPCCompressionAlgorithm, number> = {
@@ -36,15 +34,9 @@ export function resolveCompressionOptions(
     return {};
   }
 
-  const options: Record<string, unknown> = {
+  return {
     "grpc.default_compression_algorithm": ALGORITHM_MAP[config.algorithm],
   };
-
-  if (config.minSize !== undefined) {
-    options["grpc.min_message_size_to_compress"] = config.minSize;
-  }
-
-  return options;
 }
 
 /**

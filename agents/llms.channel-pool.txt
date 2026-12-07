@@ -1,0 +1,65 @@
+# sinwan-grpc — channel-pool
+
+> Source: src/channel-pool.ts · Import: sinwan-grpc (`GRPCChannelPool`, `GRPCChannelPoolStrategy`, `GRPCChannelPoolOptions`) · Types: dist/channel-pool.d.ts
+
+## Purpose
+
+A pool of raw grpc-js clients (channels) over one or more addresses, picked round-robin or by fewest active calls, to spread load over several HTTP/2 connections.
+
+## API
+
+- `new GRPCChannelPool(options: GRPCChannelPoolOptions)` — `{ addresses, channelsPerAddress? = 1, strategy?: GRPCChannelPoolStrategy ("round_robin" | "least_connections", default round_robin), credentials? (insecure), channelOptions?, service?: GRPCServiceTarget ({ proto, package?, service }) }`; throws without addresses.
+- `getClient()` → the next `grpc.Client`; `getAddress()` → the next address; `size`; `getActiveCallCounts()`; `close()`.
+- `unaryCall<Req, Res>(method, request, metadata?)` — a unary call on the next channel, encoded with `service`'s protobuf definition (`method`: proto name, lower-camel name or `/pkg.Service/Method`); rejects without `service`, for an unknown method, or once closed.
+
+## How it works
+
+Channels are created up front; selection walks the list (round robin) or takes the one with the fewest active `unaryCall`s.
+
+## Examples
+
+```ts
+// any environment (Bun): unary calls spread over two servers
+import { Sinwan } from "sinwan-engine";
+import { GRPCChannelPool, sinwanGRPC } from "sinwan-grpc";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "who.proto");
+writeFileSync(proto, `syntax = "proto3"; package who.v1; service Who { rpc Name (Empty) returns (Server); } message Empty {} message Server { string name = 1; }`);
+const apps: Sinwan[] = [];
+const addresses: string[] = [];
+for (const name of ["a", "b"]) {
+  const app = await Sinwan.create();
+  app.register(sinwanGRPC);
+  app.grpc(`who-${name}`, { proto, package: "who.v1", service: "Who", methods: { Name: () => ({ name }) } });
+  addresses.push(`127.0.0.1:${(await app.listenGRPC(`who-${name}`, { address: "127.0.0.1:0" })).port}`);
+  apps.push(app);
+}
+const pool = new GRPCChannelPool({ addresses, service: { proto, package: "who.v1", service: "Who" } });
+const names: string[] = [];
+for (let i = 0; i < 4; i++) names.push((await pool.unaryCall<object, { name: string }>("Name", {})).name);
+console.log(names); // [ "a", "b", "a", "b" ]
+pool.close();
+for (const app of apps) await app.stop(true);
+```
+
+```ts
+// any environment (Bun): round-robin over two addresses (no call is made, so nothing needs to listen)
+import { GRPCChannelPool } from "sinwan-grpc";
+
+const pool = new GRPCChannelPool({ addresses: ["127.0.0.1:50051", "127.0.0.1:50052"], channelsPerAddress: 2 });
+console.log(pool.size, [pool.getAddress(), pool.getAddress(), pool.getAddress(), pool.getAddress()]); // 4 [ "127.0.0.1:50051", "127.0.0.1:50051", "127.0.0.1:50052", "127.0.0.1:50052" ]
+pool.close();
+```
+
+## Pitfalls
+
+- `unaryCall` needs `service`; for streaming calls take `getClient()` (a raw `grpc.Client`) and its `make…Request` methods.
+- Before 1.0.0: `unaryCall` sent JSON (protobuf services answered `INTERNAL: Error deserializing request`) and threw synchronously once closed.
+- `least_connections` only counts `unaryCall`s; `getClient()` callers are invisible to it.
+
+## Related
+
+- llms.load-balancing.txt — one channel over several addresses

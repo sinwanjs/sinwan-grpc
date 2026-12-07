@@ -1,0 +1,153 @@
+# sinwan-grpc — server
+
+> Source: src/server.ts · Import: sinwan-grpc · Types: dist/server.d.ts
+
+## Purpose
+
+The gRPC router behind `app.grpc(...)` / `app.listenGRPC(...)`: loads services from `.proto` files, maps your handlers to methods (unary, server-streaming, client-streaming, bidi), runs every call through sinwan-engine's bus (`grpc:call`, `grpc:finish`, `grpc:error`) and hooks with a pooled `GrpcContext`, and turns thrown values into gRPC status errors.
+
+## API
+
+### Service config (`app.grpc(name, config)`)
+
+- `GRPCServiceConfig` = `GRPCServiceTarget` (`{ proto: GRPCProtoPath (string | string[]), package?, service, loader?: proto-loader options }`) + `{ methods, hooks?: GRPCHooks, data?, strictMethods? = true, interceptors?: GRPCServerInterceptor[] }`.
+  - `methods`: keyed by proto name (`SayHello`) or lower-camel (`sayHello`); a value is a handler or a route. With `strictMethods`, a missing or unknown method throws at `listenGRPC`; with `false`, missing ones answer `UNIMPLEMENTED`.
+  - `data`: exposed as `ctx.grpc.data` and `info.data`.
+- Handlers — `GRPCAnyHandler` is one signature `(ctx: GrpcContext, requestOrCall: unknown, call: unknown) => unknown` with bivariant parameters: handlers written inline get a typed `ctx`, and annotations such as `request: { name: string }` or `call: grpc.ServerDuplexStream<Req, Res>` are accepted. The kind-specific types to annotate with:
+  - `GRPCUnaryHandler` `(ctx, request, call) => response` (sync or async; `undefined` sends an empty message);
+  - `GRPCServerStreamHandler` `(ctx, request, call) => void | Iterable | AsyncIterable` (a returned iterable is written, then the stream ends);
+  - `GRPCClientStreamHandler` `(ctx, call) => response` (read `call` as an async iterable or with `collectGRPCStream(call)`);
+  - `GRPCBidiStreamHandler` `(ctx, call) => void | Iterable | AsyncIterable` (read with `for await (const m of call)` or `call.on("data", …)`).
+- Routes (`GRPCMethodConfig` = handler or `GRPCBaseMethodRoute`): `grpcUnary<Req, Res>(handler, options?)`, `grpcServerStream`, `grpcClientStream`, `grpcBidi` build `GRPCUnaryRoute` / `GRPCServerStreamRoute` / `GRPCClientStreamRoute` / `GRPCBidiStreamRoute` (union: `GRPCMethodRoute`; base `GRPCBaseMethodRoute`: `{ type?: GRPCMethodKind, handler, beforeCall?, afterCall?, onError?, autoEnd? = true }`). A `type` that differs from the proto throws.
+- `autoEnd`: a server stream ends when the handler settles; a bidi stream ends when the handler has settled **and** the client has half-closed (so event-style handlers that return at once keep streaming). A returned (async) iterable is written, then the stream ends. `autoEnd: false`: you call `call.end()`.
+- Hooks (`GRPCHooks`): `beforeCall: GRPCHook (ctx, info: GRPCCallInfo)`, `afterCall: GRPCAfterHook (ctx, info & { durationMs })`, `onError: GRPCErrorHook (ctx, error, info)` — return an error to replace the one sent. Order: router defaults → service → method before the handler; method → service → defaults after it.
+- `GRPCCallInfo` — `{ name, package?, service, method, path, kind, request?, metadata, peer?, data }`.
+
+### Listening
+
+- `GRPCListenOptions`: `address?` (`"host:port"`, wins) or `host? = "0.0.0.0"` + `port? = 50051` (`0` = a free port); `credentials?: GRPCServerCredentialsInput` (`"insecure"` (default), a `grpc.ServerCredentials`, or `{ rootCerts?, keyCertPairs, checkClientCertificate? }`); `serverOptions?`; `gracefulShutdownMs? = 5000`; `ready?(handle)`; `health?` / `healthChecker?` (llms.health.txt); `interceptors?`; `compression?` (llms.compression.txt); `propagation?` (llms.propagation.txt); `reflection?: boolean | GRPCReflectionOptions` (llms.reflection.txt). `propagation` applies to the server of that `listenGRPC` call only.
+- `GRPCServerHandle` — `{ server, address, host, port, services, healthChecker?, stop(gracefulMs?), forceShutdown() }`.
+
+### `GRPCRouter` and helpers
+
+- `new GRPCRouter(defaults?: GRPCRouterDefaults)` (`{ loader?, credentials?, serverOptions?, listen?, hooks? }`), `setDefaults`, `grpc(name, config)`, `hasRoutes()`, `listen(runtime, options?)` / `listen(runtime, name, options?)`, `stop(gracefulMs?)` — what the provider uses.
+- `loadGRPCService(target): GRPCLoadedService` (`{ fullName, serviceDefinition, clientConstructor, packageDefinition, packageObject }`), `mergeGRPCLoaderOptions(...)`, `DEFAULT_GRPC_LOADER_OPTIONS` (`{ keepCase: false, longs: String, enums: String, defaults: true, oneofs: true }`).
+- `createGRPCError(code, details, metadata?)` (a status written for the client: sent as is), `createGRPCMetadata(init?: GRPCMetadataInit)` (a `Metadata` or a record of strings/Buffers/arrays), `resolveGRPCServerCredentials(input?)`.
+- `collectGRPCStream(stream)` → array; `writeGRPCMessage(stream, value)` → resolves once written (waits for `drain`).
+
+## How it works
+
+`listen` loads each service, builds one implementation per proto method, adds health/reflection services if asked, and binds. Each call: a `GrpcContext` from the engine pool → `grpc:call` event (a listener can `ctx.json(body, httpStatus)` or `ctx.stop()` to reject: HTTP statuses map to gRPC codes, 401 → UNAUTHENTICATED, 403/stop → PERMISSION_DENIED, …) → `beforeCall` hooks → handler → `afterCall` hooks → `grpc:finish`. Errors: `error.onError` of the engine, `grpc:error`, `onError` hooks, then the status: a gRPC error (`createGRPCError`, or a numeric gRPC `code` with a message) passes through; any other error becomes `INTERNAL` — or the gRPC code matching its 4xx `statusCode` (404 → `NOT_FOUND`, 422 → `INVALID_ARGUMENT`, …) — and with `NODE_ENV=production` its message is masked to `"Internal Server Error"` unless it is a 4xx client error. Bidi and client-stream calls can be read with `for await` without being destroyed.
+
+## Examples
+
+```ts
+// any environment (Bun): all four kinds, a hook and a grpc:call guard
+import { Sinwan, GrpcContext } from "sinwan-engine";
+import { collectGRPCStream, createGRPCError, grpcUnary, sinwanGRPC } from "sinwan-grpc";
+import * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "math.proto");
+writeFileSync(proto, `syntax = "proto3"; package math.v1;
+service MathService {
+  rpc Square (Num) returns (Num); rpc Count (Num) returns (stream Num);
+  rpc Sum (stream Num) returns (Num); rpc Double (stream Num) returns (stream Num);
+}
+message Num { int32 value = 1; }`);
+
+type Num = { value: number };
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+const log: string[] = [];
+app.bus.on("grpc:call", (ctx, call) => {
+  if (ctx instanceof GrpcContext && call.metadata instanceof grpc.Metadata && call.metadata.get("token")[0] !== "secret") ctx.json({ error: "bad token" }, 401);
+});
+app.grpc("math", {
+  proto, package: "math.v1", service: "MathService",
+  hooks: { afterCall: (_ctx, info) => { log.push(info.method); } },
+  methods: {
+    Square: grpcUnary<Num, Num>((_ctx, { value }) => {
+      if (value < 0) throw createGRPCError(grpc.status.INVALID_ARGUMENT, "negative");
+      return { value: value * value };
+    }),
+    Count: function* (_ctx: GrpcContext, { value }: Num) { for (let i = 1; i <= value; i++) yield { value: i }; },
+    Sum: async (_ctx: GrpcContext, call: AsyncIterable<Num>) => ({ value: (await collectGRPCStream(call)).reduce((sum, n) => sum + n.value, 0) }),
+    Double: async function* (_ctx: GrpcContext, call: grpc.ServerDuplexStream<Num, Num>) {
+      for await (const n of call) yield { value: (n as Num).value * 2 };
+    },
+  },
+});
+const server = await app.listenGRPC({ address: "127.0.0.1:0" });
+const client = app.connectGRPC({ proto, package: "math.v1", service: "MathService", address: `127.0.0.1:${server.port}` });
+const metadata = { token: "secret" };
+console.log((await client.unary<Num, Num>("Square", { value: 7 }, { metadata })).value); // 49
+const denied = await client.unary("Square", { value: 7 }).catch((e: grpc.ServiceError) => `${grpc.status[e.code]} ${e.details}`);
+const invalid = await client.unary("Square", { value: -1 }, { metadata }).catch((e: grpc.ServiceError) => `${grpc.status[e.code]} ${e.details}`);
+console.log(denied, "|", invalid); // UNAUTHENTICATED bad token | INVALID_ARGUMENT negative
+console.log((await collectGRPCStream(client.serverStream<Num, Num>("Count", { value: 3 }, { metadata }))).map((n) => n.value)); // [ 1, 2, 3 ]
+const sum = client.clientStream<Num, Num>("Sum", { metadata });
+for (const value of [1, 2, 3]) sum.stream.write({ value });
+sum.stream.end();
+console.log((await sum.response).value); // 6
+const duplex = client.bidi<Num, Num>("Double", { metadata });
+duplex.write({ value: 5 });
+duplex.end();
+console.log((await collectGRPCStream(duplex)).map((n) => n.value), log); // [ 10 ] [ "Square", "Count", "Sum", "Double" ]
+client.close();
+await app.stop(true);
+```
+
+```ts
+// any environment (Bun): an event-style bidi handler, and production error masking
+import { Sinwan, type GrpcContext } from "sinwan-engine";
+import { sinwanGRPC } from "sinwan-grpc";
+import * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "chat.proto");
+writeFileSync(proto, `syntax = "proto3"; package chat.v1;
+service Chat { rpc Echo (stream Line) returns (stream Line); rpc Fail (Line) returns (Line); }
+message Line { string text = 1; }`);
+type Line = { text: string };
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("chat", { proto, package: "chat.v1", service: "Chat", methods: {
+  Echo: (_ctx: GrpcContext, call: grpc.ServerDuplexStream<Line, Line>) => {
+    call.on("data", (line: Line) => call.write({ text: line.text.toUpperCase() })); // returns at once
+  },
+  Fail: () => { throw new Error("db password is hunter2"); },
+} });
+const server = await app.listenGRPC({ address: "127.0.0.1:0" });
+const client = app.connectGRPC({ proto, package: "chat.v1", service: "Chat", address: `127.0.0.1:${server.port}` });
+const echo = client.bidi<Line, Line>("Echo");
+const lines: string[] = [];
+const finished = new Promise<number>((resolve) => { echo.on("data", (line: Line) => lines.push(line.text)); echo.on("status", (status: grpc.StatusObject) => resolve(status.code)); });
+echo.write({ text: "hi" });
+echo.write({ text: "bye" });
+echo.end();
+console.log(await finished, lines); // 0 [ "HI", "BYE" ]
+process.env.NODE_ENV = "production";
+console.log(await client.unary("Fail", { text: "" }).catch((e: grpc.ServiceError) => `${grpc.status[e.code]} ${e.details}`)); // INTERNAL Internal Server Error
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- Throw `createGRPCError(code, safeMessage)` for expected failures: its message reaches the client in production too. Other errors are masked there; map your own error classes in `hooks.onError` (return a gRPC error).
+- A server-streaming handler that writes from timers or events must return a promise that resolves when it is done (or use `autoEnd: false`): the stream ends when the handler settles.
+- The `GrpcContext` is released when the handler's promise settles (for bidi: after the client half-closed too): do not use `ctx` from listeners after that.
+- `listenGRPC` binds `0.0.0.0:50051` with insecure credentials by default: pass `address: "127.0.0.1:…"` for local-only, and TLS credentials in production.
+- Before 1.0.0: plain error messages reached clients in production; `for await (… of call)` in a bidi handler destroyed the call (the client never completed); event-style bidi handlers were ended at once by `autoEnd`; inline handlers had untyped parameters and `grpcUnary<Req, Res>(…)` was not accepted in `methods`; `propagation` of the last `listenGRPC` applied to every server.
+
+## Related
+
+- llms.index.txt — `app.grpc`, `app.listenGRPC`
+- llms.client.txt — the client side
+- llms.health.txt, llms.reflection.txt, llms.interceptors.txt, llms.compression.txt, llms.propagation.txt — listen options
+- node_modules/sinwan-engine/agents/context/llms.grpc-context.txt — `ctx`

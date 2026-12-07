@@ -2,6 +2,39 @@
 
 All notable changes to **sinwan-grpc** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/) and sinwan-grpc adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] — 2026-12-07 — First stable release: production fixes from the agent-docs review; agent docs
+
+The first stable release. Fixes the 16 issues found while writing the agent docs; broken or ignored API is removed, not deprecated. From 1.0.0 on, breaking changes only come with a major version.
+
+### Breaking
+
+- **Requires `sinwan-engine` 4.0.0** (peer `>=4.0.0`, was `>=3.0.0`; tested with 4.0.0).
+- **Type augmentation of `Sinwan`**: `app.beforeGRPC(...)` is removed (it never existed at runtime) and `app.grpc(...)` returns `void` (it returned `undefined` while typed as the app).
+- **Load balancing**: `resolveLoadBalancingOptions` returns a `grpc.service_config` with `loadBalancingConfig` (grpc-js ignores `grpc.lb_policy_name`); `GRPCLoadBalancingPolicy` is `"pick_first" | "round_robin"` (`grpclb` and `fallbackPolicy` removed: grpc-js does not implement them); `formatLoadBalancingTarget(addresses)` builds `ipv4:a,b` / `ipv6:a,b` and throws for several host names (`dns:///a,b` never resolved; the `policy` argument is gone).
+- **Removed options grpc-js ignores**: `GRPCCompressionConfig.minSize`, `GRPCReconnectOptions.enabled` and `minBackoffMs`.
+- **`GRPCChannelPool.unaryCall`** encodes protobuf with the new `service` option (`{ proto, package, service }`) and rejects without it (it sent JSON, which protobuf services refused); a closed pool rejects instead of throwing synchronously.
+- **`createReflectionService(paths, loaderOptions)`** has no third argument; the version goes to `addReflectionToServer(server, service, { version })` / `listenGRPC({ reflection: { version } })`.
+
+### Fixed
+
+- **Health checks crashed the published package**: `health.proto` was not shipped (`ENOENT … dist/health.proto`). The Health service is built from an embedded descriptor; the `.proto` file is gone.
+- **Error messages reached clients in production**: plain errors are sent as `INTERNAL: Internal Server Error` with `NODE_ENV=production` (4xx `statusCode` errors keep their message and map to a gRPC code: 404 → `NOT_FOUND`, 422 → `INVALID_ARGUMENT`, …); `createGRPCError(...)` errors are sent as written. The build keeps `NODE_ENV` a runtime read and fails if the bundle stops reading it.
+- **`for await (… of call)` in a bidi handler destroyed the call**, so the client never completed. Bidi and client-stream calls iterate without being destroyed.
+- **`autoEnd` ended event-style bidi handlers at once** (`call.on("data", …)` then return): a bidi stream ends when the handler has settled and the client has half-closed.
+- **Deadline propagation never saw a deadline** (grpc-js strips `grpc-timeout` from `call.metadata`): the server uses `call.getDeadline()`.
+- **`propagation` of the last `listenGRPC` applied to every server**: it applies to its own server.
+- **grpc-web proxy**: CORS (`Access-Control-Allow-Origin`, `Expose-Headers` for `grpc-status`/`grpc-message`) on every reply; gRPC message frames passed through (they were framed twice); trailers-only error replies keep their status; request headers (`authorization`, custom keys) forwarded as metadata; `application/grpc-web-text` decoded and encoded; one shared HTTP/2 connection; preflights echo the requested headers.
+- **Tracing**: server spans are children of the caller's trace (the context was never extracted, and the client injected nothing without a context manager); listener steps run in the span's context; span names have one slash; a span ends once.
+- **The client rejected lower-camel method names** (`"sayHello"`), which the server accepts.
+- **Handler typing**: handlers written inline in `methods` get a typed `ctx` (the README's quick start did not compile under `strict`), and typed routes (`grpcUnary<Req, Res>(…)`) are accepted in `methods`.
+- **Reflection `version` was ignored**.
+- `tsconfig.json` excludes `dist` (stale declarations were type-checked with the sources).
+
+### Added
+
+- **Agent docs** in `agents/` (shipped in the package): one `llms.<file>.txt` per source file plus a rules-first `agents/llms.txt`, every example run against the built package (real servers, sinwan-engine 4.0.0) and type-checked. Each `dist/*.d.ts` names its doc in its first line. `bun run check:agents` (also in CI and `prepublishOnly`, which now also runs the tests) fails when a source file has no doc or a doc misses an export.
+- `GRPCChannelPoolOptions.service`; `GRPCCompressionAlgorithm` exported; `listenGRPC({ reflection: { version } })`.
+
 ## [0.2.0] — 2026-09-09 — GrpcContext Alignment
 
 Aligns the gRPC router with `sinwan-engine` 3.0 protocol-specific contexts. RPCs now acquire a `GrpcContext` from the runtime pool instead of the removed all-in-one `Context`.

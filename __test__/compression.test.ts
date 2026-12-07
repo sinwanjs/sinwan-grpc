@@ -63,14 +63,9 @@ describe("resolveCompressionOptions", () => {
     );
   });
 
-  test("includes minSize when provided", () => {
-    const opts = resolveCompressionOptions({ algorithm: "gzip", minSize: 1024 });
-    expect(opts["grpc.min_message_size_to_compress"]).toBe(1024);
-  });
-
-  test("does not include minSize for identity", () => {
-    const opts = resolveCompressionOptions({ algorithm: "identity", minSize: 1024 });
-    expect(opts["grpc.min_message_size_to_compress"]).toBeUndefined();
+  test("only sets the algorithm (grpc-js has no minimum-size option)", () => {
+    const opts = resolveCompressionOptions({ algorithm: "gzip" });
+    expect(Object.keys(opts)).toEqual(["grpc.default_compression_algorithm"]);
   });
 });
 

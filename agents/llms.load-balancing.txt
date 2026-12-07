@@ -1,0 +1,62 @@
+# sinwan-grpc — load-balancing
+
+> Source: src/load-balancing.ts · Import: sinwan-grpc · Types: dist/load-balancing.d.ts
+
+## Purpose
+
+Client-side load balancing over several server addresses: the policy as channel options (`grpc.service_config`), and one target for several addresses.
+
+## API
+
+- `GRPCLoadBalancingPolicy` — `"pick_first" | "round_robin"` (what grpc-js implements); `GRPCLoadBalancingConfig` — `{ policy? }`.
+- `resolveLoadBalancingOptions(config?)` → `{ "grpc.service_config": '{"loadBalancingConfig":[{"round_robin":{}}]}' }` (`{}` without a policy): pass it as the client's `options`.
+- `formatLoadBalancingTarget(addresses)` → one address as is; several IPv4 `a.b.c.d:port` → `"ipv4:a,b"`; several IPv6 `[…]:port` → `"ipv6:a,b"`; several host names throw (a DNS target names one host).
+
+## How it works
+
+Pure functions; their output is meant for `connectGRPC({ address, options })`.
+
+## Examples
+
+```ts
+// any environment (Bun): round_robin over two servers
+import { Sinwan } from "sinwan-engine";
+import { formatLoadBalancingTarget, resolveLoadBalancingOptions, sinwanGRPC } from "sinwan-grpc";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "who.proto");
+writeFileSync(proto, `syntax = "proto3"; package who.v1; service Who { rpc Name (Empty) returns (Server); } message Empty {} message Server { string name = 1; }`);
+const ports: number[] = [];
+const apps: Sinwan[] = [];
+for (const name of ["a", "b"]) {
+  const app = await Sinwan.create();
+  app.register(sinwanGRPC);
+  app.grpc(`who-${name}`, { proto, package: "who.v1", service: "Who", methods: { Name: () => ({ name }) } });
+  ports.push((await app.listenGRPC(`who-${name}`, { address: "127.0.0.1:0" })).port);
+  apps.push(app);
+}
+const client = apps[0]!.connectGRPC({
+  proto, package: "who.v1", service: "Who",
+  address: formatLoadBalancingTarget(ports.map((port) => `127.0.0.1:${port}`)), // ipv4:127.0.0.1:…,127.0.0.1:…
+  options: resolveLoadBalancingOptions({ policy: "round_robin" }),
+});
+await client.waitForReady(Date.now() + 2000);
+const names = new Set<string>();
+for (let i = 0; i < 6; i++) names.add((await client.unary<object, { name: string }>("Name", {})).name);
+console.log([...names].sort()); // [ "a", "b" ]
+client.close();
+for (const app of apps) await app.stop(true);
+```
+
+## Pitfalls
+
+- For host names, point one DNS name at several records and use `round_robin`; `pick_first` (the default) sends everything to one server.
+- Merge with your own `options` (`{ ...resolveLoadBalancingOptions(…), ...mine }`): a second `grpc.service_config` would replace it.
+- Before 1.0.0: options went to `grpc.lb_policy_name` (ignored by grpc-js), `grpclb`/`fallbackPolicy` existed but did nothing, and targets were `dns:///a,b` (name resolution failed).
+
+## Related
+
+- llms.client.txt — `address` and `options`
+- llms.channel-pool.txt — several clients instead of one channel

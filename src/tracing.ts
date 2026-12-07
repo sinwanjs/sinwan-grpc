@@ -29,6 +29,11 @@ function getTracer(name: string): api.Tracer {
 
 /**
  * Create a server interceptor that traces incoming gRPC calls.
+ *
+ * The span starts when the call's metadata arrives, as a child of the trace
+ * context the caller sent (so client and server spans share one trace), and
+ * the following listener steps (messages, half-close, where the handler
+ * runs) execute inside the span's context.
  */
 export function createTracingServerInterceptor(
   config: GRPCTracingConfig = {},
@@ -39,16 +44,36 @@ export function createTracingServerInterceptor(
 
   return (methodDescriptor, call) => {
     const tracer = getTracer(tracerName);
-    const spanName = `${spanPrefix}.server/${methodDescriptor.path}`;
+    const spanName = `${spanPrefix}.server${methodDescriptor.path}`;
+    let span: api.Span | undefined;
+    let spanContext: api.Context = api.context.active();
+    let ended = false;
 
-    const span = tracer.startSpan(spanName, {
-      kind: api.SpanKind.SERVER,
-      attributes: {
-        "rpc.system": "grpc",
-        "rpc.method": methodDescriptor.path,
-        ...extraAttrs,
-      },
-    });
+    const startSpan = (parent: api.Context): api.Span => {
+      const started = tracer.startSpan(
+        spanName,
+        {
+          kind: api.SpanKind.SERVER,
+          attributes: {
+            "rpc.system": "grpc",
+            "rpc.method": methodDescriptor.path,
+            ...extraAttrs,
+          },
+        },
+        parent,
+      );
+      spanContext = api.trace.setSpan(parent, started);
+      return started;
+    };
+
+    const endSpan = (status: api.SpanStatus, code?: number): void => {
+      if (ended) return;
+      ended = true;
+      const current = span ?? startSpan(api.context.active());
+      current.setStatus(status);
+      if (code !== undefined) current.setAttribute("rpc.grpc.status_code", code);
+      current.end();
+    };
 
     const responder = {
       start: (next: (listener?: grpc.ServerListener) => void) => {
@@ -57,30 +82,25 @@ export function createTracingServerInterceptor(
             metadata: grpc.Metadata,
             next: (metadata: grpc.Metadata) => void,
           ) => {
-            // Extract trace context from metadata
-            const context = api.propagation.extract(api.context.active(), {
-              get: (key: string) => metadata.get(key).map(String),
-              keys: () => Object.keys(metadata.getMap()),
+            // The caller's trace context is the parent of this server span.
+            const parent = api.propagation.extract(api.context.active(), metadata, {
+              get: (carrier: grpc.Metadata, key: string) => carrier.get(key).map(String),
+              keys: (carrier: grpc.Metadata) => Object.keys(carrier.getMap()),
             });
-            api.context.with(context, () => {
-              next(metadata);
-            });
+            span = startSpan(parent);
+            api.context.with(spanContext, () => next(metadata));
           },
           onReceiveMessage: (
             message: unknown,
             next: (message: unknown) => void,
           ) => {
-            next(message);
+            api.context.with(spanContext, () => next(message));
           },
           onReceiveHalfClose: (next: () => void) => {
-            next();
+            api.context.with(spanContext, () => next());
           },
           onCancel: () => {
-            span.setStatus({
-              code: api.SpanStatusCode.ERROR,
-              message: "cancelled",
-            });
-            span.end();
+            endSpan({ code: api.SpanStatusCode.ERROR, message: "cancelled" });
           },
         });
       },
@@ -97,15 +117,13 @@ export function createTracingServerInterceptor(
         }) => void,
       ) => {
         if (status.code === grpc.status.OK) {
-          span.setStatus({ code: api.SpanStatusCode.OK });
+          endSpan({ code: api.SpanStatusCode.OK });
         } else {
-          span.setStatus({
-            code: api.SpanStatusCode.ERROR,
-            message: status.details,
-          });
-          span.setAttribute("rpc.grpc.status_code", status.code);
+          endSpan(
+            { code: api.SpanStatusCode.ERROR, message: status.details },
+            status.code,
+          );
         }
-        span.end();
         next(status);
       },
     };
@@ -130,7 +148,7 @@ export function createTracingClientInterceptor(
     const methodPath =
       (options as unknown as { method_definition?: { path?: string } })
         .method_definition?.path ?? "unknown";
-    const spanName = `${spanPrefix}.client/${methodPath}`;
+    const spanName = `${spanPrefix}.client${methodPath.startsWith("/") ? "" : "/"}${methodPath}`;
 
     const span = tracer.startSpan(spanName, {
       kind: api.SpanKind.CLIENT,
@@ -147,12 +165,13 @@ export function createTracingClientInterceptor(
         listener: grpc.Listener,
         next: (metadata: grpc.Metadata, listener: grpc.Listener) => void,
       ) => {
-        // Inject trace context into metadata
-        api.context.with(api.trace.setSpan(api.context.active(), span), () => {
-          api.propagation.inject(api.context.active(), {
-            set: (key: string, value: string) => metadata.set(key, value),
-          });
-        });
+        // Inject this span's context into the metadata (an explicit context:
+        // context.with() has no effect without a registered context manager).
+        api.propagation.inject(
+          api.trace.setSpan(api.context.active(), span),
+          metadata,
+          { set: (carrier: grpc.Metadata, key: string, value: string) => carrier.set(key, value) },
+        );
 
         // Wrap listener to intercept onReceiveStatus
         const wrappedListener: grpc.Listener = {

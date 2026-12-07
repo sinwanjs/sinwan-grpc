@@ -40,15 +40,15 @@ export type GRPCClientCredentialsInput =
       verifyOptions?: grpc.VerifyOptions;
     };
 
+/**
+ * Reconnection backoff. grpc-js always reconnects a channel; these set its
+ * `grpc.initial_reconnect_backoff_ms` / `grpc.max_reconnect_backoff_ms`.
+ */
 export interface GRPCReconnectOptions {
-  /** Enable automatic reconnection at the channel level. Default: true. */
-  enabled?: boolean;
   /** Initial backoff in ms before the first reconnect attempt. Default: 1000. */
   initialBackoffMs?: number;
   /** Maximum backoff in ms between reconnect attempts. Default: 30000. */
   maxBackoffMs?: number;
-  /** Minimum time in ms between reconnect attempts. Default: 1000. */
-  minBackoffMs?: number;
 }
 
 export type GRPCConnectionState =
@@ -111,7 +111,7 @@ export class GRPCClient<
   public readonly serviceName: string;
   public readonly address: string;
   private readonly serviceDefinition: grpc.ServiceDefinition;
-  private readonly reconnectOptions: GRPCReconnectOptions;
+  private readonly reconnectOptions: Required<GRPCReconnectOptions>;
   private readonly connectionListener?: GRPCConnectionListener;
   private readonly clientInterceptors: GRPCClientInterceptor[];
   private connectionMonitorActive = false;
@@ -341,11 +341,18 @@ export class GRPCClient<
     method: string,
     expectedKind: GRPCClientMethodKind,
   ): string {
-    const candidates = getClientMethodCandidates(method);
-
-    for (const candidate of candidates) {
-      const definition = this.serviceDefinition[candidate];
-      if (!definition) continue;
+    // The proto name ("SayHello") or its lower-camel form ("sayHello"), like
+    // the server's handler keys.
+    for (const [candidate, definition] of Object.entries(
+      this.serviceDefinition,
+    )) {
+      if (
+        candidate !== method &&
+        definition.originalName !== method &&
+        lowerFirst(candidate) !== method
+      ) {
+        continue;
+      }
 
       const actualKind = getClientMethodKind(definition);
       if (actualKind !== expectedKind) {
@@ -425,10 +432,6 @@ function getClientMethodKind(
   return "unary";
 }
 
-function getClientMethodCandidates(method: string): string[] {
-  return Array.from(new Set([method, lowerFirst(method)]));
-}
-
 function lowerFirst(value: string): string {
   if (value.length === 0) return value;
   return value.charAt(0).toLowerCase() + value.slice(1);
@@ -447,41 +450,30 @@ function isGRPCChannelCredentials(
 // ─── Reconnect helpers ────────────────────────────────────────
 
 const DEFAULT_RECONNECT: Required<GRPCReconnectOptions> = {
-  enabled: true,
   initialBackoffMs: 1000,
   maxBackoffMs: 30000,
-  minBackoffMs: 1000,
 };
 
 function resolveReconnectOptions(
   options?: GRPCReconnectOptions,
-): GRPCReconnectOptions {
-  if (!options) return { ...DEFAULT_RECONNECT };
+): Required<GRPCReconnectOptions> {
   return {
-    enabled: options.enabled ?? DEFAULT_RECONNECT.enabled,
     initialBackoffMs:
-      options.initialBackoffMs ?? DEFAULT_RECONNECT.initialBackoffMs,
-    maxBackoffMs: options.maxBackoffMs ?? DEFAULT_RECONNECT.maxBackoffMs,
-    minBackoffMs: options.minBackoffMs ?? DEFAULT_RECONNECT.minBackoffMs,
+      options?.initialBackoffMs ?? DEFAULT_RECONNECT.initialBackoffMs,
+    maxBackoffMs: options?.maxBackoffMs ?? DEFAULT_RECONNECT.maxBackoffMs,
   };
 }
 
 function mergeClientOptions(
   base: grpc.ClientOptions | undefined,
-  reconnect: GRPCReconnectOptions,
+  reconnect: Required<GRPCReconnectOptions>,
   interceptors: GRPCClientInterceptor[] = [],
   compression?: GRPCCompressionConfig,
 ): grpc.ClientOptions {
-  const reconnectChannelOptions: Record<string, unknown> = {};
-
-  if (reconnect.enabled !== false) {
-    reconnectChannelOptions["grpc.initial_reconnect_backoff_ms"] =
-      reconnect.initialBackoffMs;
-    reconnectChannelOptions["grpc.max_reconnect_backoff_ms"] =
-      reconnect.maxBackoffMs;
-    reconnectChannelOptions["grpc.min_reconnect_backoff_ms"] =
-      reconnect.minBackoffMs;
-  }
+  const reconnectChannelOptions: Record<string, unknown> = {
+    "grpc.initial_reconnect_backoff_ms": reconnect.initialBackoffMs,
+    "grpc.max_reconnect_backoff_ms": reconnect.maxBackoffMs,
+  };
 
   const compressionOpts = resolveCompressionOptions(compression);
 

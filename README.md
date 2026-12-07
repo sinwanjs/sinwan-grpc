@@ -27,7 +27,7 @@
 bun add sinwan-engine sinwan-grpc
 ```
 
-> **Requires [Bun](https://bun.sh) runtime and [sinwan-engine](https://www.npmjs.com/package/sinwan-engine) v3.0.0+.**
+> **Requires [Bun](https://bun.sh) runtime and [sinwan-engine](https://www.npmjs.com/package/sinwan-engine) v4.0.0+.**
 
 ## Quick Start
 
@@ -61,10 +61,10 @@ await app.listenGRPC({ port: 50051 });
 - **Cancellation** — `AbortSignal` integration for client streaming calls and server-side cancellation detection
 - **Compression** — Configurable gzip/deflate compression via grpc-js channel and server options
 - **Deadline & metadata propagation** — `AsyncLocalStorage`-based context propagation with `grpc-timeout` header parsing
-- **Server reflection** — gRPC Server Reflection API (`grpc.reflection.v1alpha`) for service discovery
+- **Server reflection** — gRPC Server Reflection API (`grpc.reflection.v1` and `v1alpha`, or one of them) for service discovery
 - **grpc-web proxy** — HTTP/1.1 proxy translating between grpc-web format and native gRPC for browser clients
 - **OpenTelemetry tracing** — Server and client interceptors creating and propagating OTel spans
-- **Load balancing** — `pick_first`, `round_robin`, and `grpclb` policy configuration with multi-address targeting
+- **Load balancing** — `pick_first` and `round_robin` through the channel service config, with `ipv4:`/`ipv6:` multi-address targets
 - **TLS certificate rotation** — File-watching utilities that reload credentials without restart
 - **Channel pooling** — Multi-channel pool with round-robin and least-connections selection strategies
 

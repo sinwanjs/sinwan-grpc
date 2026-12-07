@@ -1,0 +1,60 @@
+# sinwan-grpc — interceptors
+
+> Source: src/interceptors.ts · Import: sinwan-grpc · Types: dist/interceptors.d.ts
+
+## Purpose
+
+grpc-js interceptors, typed and composable: server interceptors wrap every incoming call (logging, auth metadata, tracing), client interceptors wrap every outgoing call (metadata injection, retries, tracing). Pass them to `listenGRPC({ interceptors })`, a service's `interceptors`, or the client's `interceptors`.
+
+## API
+
+- `GRPCServerInterceptor` (= `grpc.ServerInterceptor`), `GRPCClientInterceptor` (= `grpc.Interceptor`).
+- `composeServerInterceptors(...arrays)`, `composeClientInterceptors(...arrays)` — flatten, skipping `undefined`; earlier ones run first.
+- `createLoggingInterceptor(log: (method, durationMs) => void)` — a server interceptor calling `log` when the status is sent.
+- `createMetadataInjectionInterceptor(entries)` — a server interceptor that sets those metadata keys on every incoming call (overwriting client values).
+
+## How it works
+
+`listenGRPC` composes service interceptors, then listen-level ones, into the `grpc.Server` options. The client puts its interceptors in the channel options, and per-call `interceptors` (combined with the client's) in the call options.
+
+## Examples
+
+```ts
+// any environment (Bun): log durations and inject server-side metadata
+import { Sinwan, type GrpcContext } from "sinwan-engine";
+import type * as grpc from "@grpc/grpc-js";
+import { createLoggingInterceptor, createMetadataInjectionInterceptor, sinwanGRPC } from "sinwan-grpc";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+
+const logged: string[] = [];
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", { proto, package: "hello.v1", service: "Greeter", methods: {
+  SayHello: (_ctx: GrpcContext, request: { name: string }, call: grpc.ServerUnaryCall<{ name: string }, { message: string }>) => ({ message: `${request.name} via ${call.metadata.get("x-region")[0]}` }),
+} });
+const server = await app.listenGRPC({
+  address: "127.0.0.1:0",
+  interceptors: [createLoggingInterceptor((method, ms) => { logged.push(`${method} ${ms >= 0}`); }), createMetadataInjectionInterceptor({ "x-region": "eu" })],
+});
+const client = app.connectGRPC({ proto, package: "hello.v1", service: "Greeter", address: `127.0.0.1:${server.port}` });
+console.log((await client.unary<{ name: string }, { message: string }>("SayHello", { name: "Ana" })).message, logged); // Ana via eu [ "/hello.v1.Greeter/SayHello true" ]
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `createMetadataInjectionInterceptor` overwrites client-sent values of the same keys: use it for server-owned keys only.
+- Interceptors run outside Sinwan's `GrpcContext`: for per-call logic that needs `ctx`, use service `hooks` or `grpc:call` (llms.server.txt).
+
+## Related
+
+- llms.tracing.txt — tracing interceptors
+- llms.propagation.txt — the propagation client interceptor

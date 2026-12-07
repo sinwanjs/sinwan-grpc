@@ -12,7 +12,6 @@ import { GRPCClient } from "../src/client";
 import {
   resolveLoadBalancingOptions,
   formatLoadBalancingTarget,
-  type GRPCLoadBalancingConfig,
 } from "../src/load-balancing";
 import { createTestRuntime } from "./helpers";
 import type { Runtime } from "sinwan-engine";
@@ -47,53 +46,34 @@ describe("resolveLoadBalancingOptions", () => {
     expect(resolveLoadBalancingOptions({})).toEqual({});
   });
 
-  test("returns pick_first option", () => {
-    const opts = resolveLoadBalancingOptions({ policy: "pick_first" });
-    expect(opts["grpc.lb_policy_name"]).toBe("pick_first");
-  });
-
-  test("returns round_robin option", () => {
-    const opts = resolveLoadBalancingOptions({ policy: "round_robin" });
-    expect(opts["grpc.lb_policy_name"]).toBe("round_robin");
-  });
-
-  test("returns grpclb option with fallback timeout", () => {
-    const opts = resolveLoadBalancingOptions({
-      policy: "grpclb",
-      fallbackPolicy: "round_robin",
+  for (const policy of ["pick_first", "round_robin"] as const) {
+    test(`${policy} goes in the service config`, () => {
+      const opts = resolveLoadBalancingOptions({ policy });
+      expect(JSON.parse(opts["grpc.service_config"] ?? "{}")).toEqual({
+        loadBalancingConfig: [{ [policy]: {} }],
+      });
     });
-    expect(opts["grpc.lb_policy_name"]).toBe("grpclb");
-    expect(opts["grpc.grpclb_fallback_timeout_ms"]).toBe(10_000);
-  });
+  }
 });
 
 describe("formatLoadBalancingTarget", () => {
-  test("returns single address as-is for pick_first", () => {
-    expect(formatLoadBalancingTarget(["localhost:50051"], "pick_first")).toBe(
-      "localhost:50051",
+  test("returns a single address as-is", () => {
+    expect(formatLoadBalancingTarget(["localhost:50051"])).toBe("localhost:50051");
+  });
+
+  test("formats several IPv4 addresses as an ipv4: target", () => {
+    expect(formatLoadBalancingTarget(["10.0.0.1:50051", "10.0.0.2:50052"])).toBe(
+      "ipv4:10.0.0.1:50051,10.0.0.2:50052",
     );
   });
 
-  test("returns single address as-is for single address", () => {
-    expect(formatLoadBalancingTarget(["localhost:50051"], "round_robin")).toBe(
-      "localhost:50051",
-    );
+  test("formats several IPv6 addresses as an ipv6: target", () => {
+    expect(formatLoadBalancingTarget(["[::1]:50051", "[::1]:50052"])).toBe("ipv6:[::1]:50051,[::1]:50052");
   });
 
-  test("formats multiple addresses with dns:/// prefix for round_robin", () => {
-    const result = formatLoadBalancingTarget(
-      ["localhost:50051", "localhost:50052"],
-      "round_robin",
-    );
-    expect(result).toBe("dns:///localhost:50051,localhost:50052");
-  });
-
-  test("formats multiple addresses for grpclb", () => {
-    const result = formatLoadBalancingTarget(
-      ["localhost:50051", "localhost:50052", "localhost:50053"],
-      "grpclb",
-    );
-    expect(result).toBe("dns:///localhost:50051,localhost:50052,localhost:50053");
+  test("refuses several host names and an empty list", () => {
+    expect(() => formatLoadBalancingTarget(["localhost:50051", "localhost:50052"])).toThrow("DNS");
+    expect(() => formatLoadBalancingTarget([])).toThrow("at least one");
   });
 });
 
@@ -123,7 +103,7 @@ describe("load balancing integration", () => {
       package: "test.v1",
       service: "TestService",
       address: `localhost:${handle.port}`,
-      options: resolveLoadBalancingOptions({ policy: "pick_first" }) as never,
+      options: resolveLoadBalancingOptions({ policy: "pick_first" }),
     });
 
     const response = await client.unary<{ name: string }, { message: string }>(

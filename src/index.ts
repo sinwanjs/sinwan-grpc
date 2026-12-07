@@ -9,7 +9,7 @@
  *   import { Sinwan } from "sinwan-engine";
  *   import { sinwanGRPC } from "sinwan-grpc";
  *
- *   const app = new Sinwan();
+ *   const app = await Sinwan.create();
  *   app.register(sinwanGRPC);
  *   // now app.grpc(), app.listenGRPC(), app.connectGRPC() work
  */
@@ -22,9 +22,6 @@ import {
   type GRPCServiceConfig,
   type GRPCListenOptions,
   type GRPCServerHandle,
-  type GRPCHook,
-  type GRPCAfterHook,
-  type GRPCErrorHook,
 } from "./server";
 import { GRPCClient, type GRPCClientConfig } from "./client";
 
@@ -34,7 +31,7 @@ import { GRPCClient, type GRPCClientConfig } from "./client";
 
 declare module "sinwan-engine" {
   interface Sinwan {
-    grpc(name: string, config: GRPCServiceConfig): this;
+    grpc(name: string, config: GRPCServiceConfig): void;
     listenGRPC(options?: GRPCListenOptions): Promise<GRPCServerHandle>;
     listenGRPC(
       name: string,
@@ -48,9 +45,6 @@ declare module "sinwan-engine" {
     >(
       config: GRPCClientConfig,
     ): GRPCClient<S>;
-    beforeGRPC(event: "call", handler: GRPCHook): this;
-    beforeGRPC(event: "finish", handler: GRPCAfterHook): this;
-    beforeGRPC(event: "error", handler: GRPCErrorHook): this;
   }
 }
 
@@ -113,7 +107,7 @@ export function registerSinwanGRPC(): void {
  * import { Sinwan } from "sinwan-engine";
  * import { sinwanGRPC } from "sinwan-grpc";
  *
- * const app = new Sinwan();
+ * const app = await Sinwan.create();
  * app.register(sinwanGRPC);
  * ```
  */
@@ -210,7 +204,10 @@ export type { GRPCAbortablePromise } from "./cancellation";
 
 // Compression
 export { resolveCompressionOptions } from "./compression";
-export type { GRPCCompressionConfig } from "./compression";
+export type {
+  GRPCCompressionConfig,
+  GRPCCompressionAlgorithm,
+} from "./compression";
 
 // Propagation
 export {

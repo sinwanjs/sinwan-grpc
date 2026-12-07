@@ -1,0 +1,72 @@
+# sinwan-grpc — client
+
+> Source: src/client.ts · Import: sinwan-grpc · Types: dist/client.d.ts
+
+## Purpose
+
+A small client over a `.proto` service: `client.unary(method, request)` returns a promise (cancellable), streaming methods return grpc-js streams, method names are checked against the proto, and metadata, deadlines, interceptors, AbortSignals and compression are options.
+
+## API
+
+- `app.connectGRPC(config)`, `createGRPCClient(config)`, `GRPCClient.create(config)`, `new GRPCClient(config)` — `GRPCClientConfig`:
+  - `proto`, `package?`, `service`, `address` (`"host:port"`), `credentials?: GRPCClientCredentialsInput` (`"insecure"` default, a `grpc.ChannelCredentials`, or `{ rootCerts?, privateKey?, certChain?, verifyOptions? }`; `resolveGRPCClientCredentials(input)` builds it);
+  - `loader?`, `options?` (grpc-js `ClientOptions`), `interceptors?`, `compression?`, `propagation?` (llms.propagation.txt);
+  - `reconnect?: GRPCReconnectOptions` (`{ initialBackoffMs? = 1000, maxBackoffMs? = 30000 }`: grpc-js always reconnects, these set its backoff), `onConnectionStateChange?: GRPCConnectionListener` (`(state: GRPCConnectionState) => void`, states `"idle" | "connecting" | "ready" | "transient-failure" | "shutdown"`).
+- Calls (`method` is the proto method name `"SayHello"` or its lower-camel form `"sayHello"`; the kind must match the proto):
+  - `unary<Req, Res>(method, request, callOptions?)` → `GRPCAbortablePromise<Res>` (`.cancel()`);
+  - `serverStream(method, request, callOptions?)` → `ClientReadableStream`;
+  - `clientStream(method, callOptions?)` → `GRPCClientStreamCall` `{ stream, response }`;
+  - `bidi(method, callOptions?)` → `ClientDuplexStream`.
+  - `GRPCCallOptions` — `{ metadata?, options?: grpc.CallOptions (deadline, …), interceptors?, signal?: AbortSignal }`.
+- `waitForReady(deadline)`, `getConnectionState()`, `reconnect()`, `startConnectionMonitor()`, `stopConnectionMonitor()`, `close()`; `client` (the raw grpc-js client), `serviceName`, `address`.
+
+## How it works
+
+The constructor loads the service with proto-loader, builds the grpc-js client with merged channel options (compression, reconnect backoff, interceptors), and starts a connectivity watcher when `onConnectionStateChange` is set. Per-call interceptors replace the client-level list for that call (both are combined by `resolveCallOptions`).
+
+## Examples
+
+```ts
+// any environment (Bun): deadline, metadata, cancellation and unknown methods
+import { Sinwan } from "sinwan-engine";
+import { createGRPCClient, sinwanGRPC } from "sinwan-grpc";
+import type { GrpcContext } from "sinwan-engine";
+import * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "slow.proto");
+writeFileSync(proto, `syntax = "proto3"; package slow.v1;
+service Slow { rpc Wait (Ms) returns (Ms); } message Ms { int32 ms = 1; }`);
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("slow", { proto, package: "slow.v1", service: "Slow", methods: {
+  Wait: async (_ctx: GrpcContext, request: { ms: number }, call: grpc.ServerUnaryCall<{ ms: number }, { ms: number }>) => { await Bun.sleep(request.ms); return { ms: Number(call.metadata.get("x-factor")[0] ?? 1) * request.ms }; },
+} });
+const server = await app.listenGRPC({ address: "127.0.0.1:0" });
+const client = createGRPCClient({ proto, package: "slow.v1", service: "Slow", address: `127.0.0.1:${server.port}` });
+console.log((await client.unary<{ ms: number }, { ms: number }>("wait", { ms: 5 }, { metadata: { "x-factor": "3" } })).ms); // 15
+const late = await client.unary("Wait", { ms: 500 }, { options: { deadline: Date.now() + 50 } }).catch((e: grpc.ServiceError) => grpc.status[e.code]);
+const pending = client.unary("Wait", { ms: 500 });
+pending.cancel();
+const cancelled = await pending.catch((e: grpc.ServiceError) => grpc.status[e.code]);
+console.log(late, cancelled); // DEADLINE_EXCEEDED CANCELLED
+const unknown = (() => { try { client.unary("Nope", {}); return false; } catch (error) { return String(error).includes("Unknown method"); } })();
+console.log(unknown); // true
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- No default deadline: a call to a hung server waits forever. Pass `options: { deadline }` (or an `AbortSignal`).
+- `close()` the client when done; open channels keep the process alive.
+- An unknown method or a kind mismatch throws synchronously (not a rejected promise).
+- Before 1.0.0: lower-camel method names were rejected, and `reconnect` had `enabled`/`minBackoffMs` options that grpc-js ignored.
+
+## Related
+
+- llms.server.txt — the server side
+- llms.cancellation.txt — `cancel()`, `AbortSignal`
+- llms.channel-pool.txt, llms.load-balancing.txt — several servers

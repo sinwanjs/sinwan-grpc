@@ -8,13 +8,51 @@
 
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const HEALTH_PROTO = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "health.proto",
-);
+/**
+ * `grpc/health/v1/health.proto` as a protobufjs JSON descriptor, so the
+ * service loads from the bundle itself (no `.proto` file to ship or find).
+ */
+const HEALTH_DESCRIPTOR: Parameters<typeof protoLoader.fromJSON>[0] = {
+  nested: {
+    grpc: {
+      nested: {
+        health: {
+          nested: {
+            v1: {
+              nested: {
+                HealthCheckRequest: { fields: { service: { type: "string", id: 1 } } },
+                HealthCheckResponse: {
+                  fields: { status: { type: "ServingStatus", id: 1 } },
+                  nested: {
+                    ServingStatus: {
+                      values: { UNKNOWN: 0, SERVING: 1, NOT_SERVING: 2, SERVICE_UNKNOWN: 3 },
+                    },
+                  },
+                },
+                Health: {
+                  methods: {
+                    Check: {
+                      requestType: "HealthCheckRequest",
+                      responseType: "HealthCheckResponse",
+                      comment: "",
+                    },
+                    Watch: {
+                      requestType: "HealthCheckRequest",
+                      responseType: "HealthCheckResponse",
+                      responseStream: true,
+                      comment: "",
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
 
 export type HealthServingStatus =
   | "UNKNOWN"
@@ -141,9 +179,9 @@ export class GRPCHealthChecker {
     };
   }
 
-  /** Loads the Health service definition from the bundled proto. */
+  /** The Health service definition, built from the embedded descriptor. */
   static loadServiceDefinition(): grpc.ServiceDefinition {
-    const packageDefinition = protoLoader.loadSync(HEALTH_PROTO, {
+    const packageDefinition = protoLoader.fromJSON(HEALTH_DESCRIPTOR, {
       keepCase: false,
       longs: String,
       enums: String,

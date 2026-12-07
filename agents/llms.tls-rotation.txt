@@ -1,0 +1,58 @@
+# sinwan-grpc — tls-rotation
+
+> Source: src/tls-rotation.ts · Import: sinwan-grpc · Types: dist/tls-rotation.d.ts
+
+## Purpose
+
+TLS helpers: read PEM files into credentials for servers and clients, and watch the files so you get new server credentials when certificates are renewed (cert-manager, Let's Encrypt).
+
+## API
+
+- `GRPCTLSCertPaths` — `{ keyPath, certPath, caPath? }`; `GRPCTLSCertData` — `{ key, cert, ca }` (Buffers).
+- `readCertData(paths)` → `GRPCTLSCertData` (sync reads; throws when a file is missing).
+- `createServerCredentialsFromData(data)` → `grpc.ServerCredentials` (TLS; client certificates not required).
+- `createChannelCredentialsFromData(data)` → `grpc.ChannelCredentials` (mutual TLS client: `ca` as root, `key`/`cert` as the client identity).
+- `watchCertificates({ paths, onRotate, debounceMs? = 1000 }: GRPCTLSCertRotationOptions)` → `stop()` — polls the files every 500 ms (`fs.watchFile`); on a change, after `debounceMs`, reads them and calls `onRotate(newServerCredentials)`. Read errors are ignored until the next change.
+
+## How it works
+
+Plain wrappers over `fs` and grpc-js `createSsl`.
+
+## Examples
+
+```ts
+// any environment (Bun, openssl on PATH): a TLS server and a client that trusts its certificate
+import { Sinwan } from "sinwan-engine";
+import { createServerCredentialsFromData, readCertData, sinwanGRPC } from "sinwan-grpc";
+import * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const dir = mkdtempSync(join(tmpdir(), "tls-"));
+const keyPath = join(dir, "key.pem");
+const certPath = join(dir, "cert.pem");
+Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]);
+const proto = join(dir, "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+const certs = readCertData({ keyPath, certPath });
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", { proto, package: "hello.v1", service: "Greeter", methods: { SayHello: () => ({ message: "over TLS" }) } });
+const server = await app.listenGRPC({ address: "localhost:0", credentials: createServerCredentialsFromData(certs) });
+const client = app.connectGRPC({ proto, package: "hello.v1", service: "Greeter", address: `localhost:${server.port}`, credentials: grpc.credentials.createSsl(certs.cert) });
+console.log((await client.unary<{ name: string }, { message: string }>("SayHello", { name: "x" })).message); // over TLS
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `watchCertificates` only gives you new credentials: a running `grpc.Server` keeps its old ones. Restart the listener (`handle.stop()` then `listenGRPC` again) from `onRotate`, during low traffic.
+- The watcher's polling keeps the process alive: call the returned `stop()` on shutdown.
+
+## Related
+
+- llms.server.txt — `credentials`

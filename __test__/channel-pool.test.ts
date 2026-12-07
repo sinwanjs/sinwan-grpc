@@ -122,13 +122,13 @@ describe("GRPCChannelPool", () => {
     expect(() => pool.getAddress()).toThrow("ChannelPool is closed");
   });
 
-  test("close prevents further unaryCall calls", () => {
+  test("close prevents further unaryCall calls (rejects)", async () => {
     const pool = new GRPCChannelPool({
       addresses: ["localhost:50051"],
     });
     pool.close();
-    expect(() => pool.unaryCall("/test/SayHello", {})).toThrow(
-      "ChannelPool is closed",
+    await expect(pool.unaryCall("/test/SayHello", {})).rejects.toThrow(
+      "The pool is closed",
     );
   });
 

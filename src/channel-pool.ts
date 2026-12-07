@@ -7,7 +7,7 @@
  */
 
 import * as grpc from "@grpc/grpc-js";
-import * as protoLoader from "@grpc/proto-loader";
+import { loadGRPCService, type GRPCServiceTarget } from "./server";
 
 export type GRPCChannelPoolStrategy = "round_robin" | "least_connections";
 
@@ -22,6 +22,11 @@ export interface GRPCChannelPoolOptions {
   credentials?: grpc.ChannelCredentials;
   /** Channel options passed to each client. */
   channelOptions?: Record<string, unknown>;
+  /**
+   * The service called with `unaryCall` (`{ proto, package?, service }`):
+   * its definition encodes requests and decodes replies as protobuf.
+   */
+  service?: GRPCServiceTarget;
 }
 
 interface PooledChannel {
@@ -35,6 +40,7 @@ interface PooledChannel {
  */
 export class GRPCChannelPool {
   private readonly channels: PooledChannel[] = [];
+  private readonly serviceDefinition?: grpc.ServiceDefinition;
   private rrIndex = 0;
   private closed = false;
 
@@ -60,6 +66,9 @@ export class GRPCChannelPool {
 
     // Store strategy for selection
     this.strategy = strategy;
+    if (options.service) {
+      this.serviceDefinition = loadGRPCService(options.service).serviceDefinition;
+    }
   }
 
   private readonly strategy: GRPCChannelPoolStrategy;
@@ -106,15 +115,27 @@ export class GRPCChannelPool {
     request: RequestType,
     metadata?: grpc.Metadata,
   ): Promise<ResponseType> {
-    if (this.closed) throw new Error("ChannelPool is closed");
+    if (this.closed) {
+      return Promise.reject(new Error("[GRPCChannelPool] The pool is closed."));
+    }
+    const definition = this.findMethod(method);
+    if (!definition) {
+      return Promise.reject(
+        new Error(
+          this.serviceDefinition
+            ? `[GRPCChannelPool] Unknown method "${method}".`
+            : "[GRPCChannelPool] unaryCall needs the `service` option ({ proto, package, service }) to encode protobuf messages.",
+        ),
+      );
+    }
     const channel = this.selectChannel();
     channel.activeCalls++;
 
     return new Promise<ResponseType>((resolve, reject) => {
       channel.client.makeUnaryRequest<RequestType, ResponseType>(
-        method,
-        (value: RequestType) => Buffer.from(JSON.stringify(value)),
-        (data: Buffer) => JSON.parse(data.toString()) as ResponseType,
+        definition.path,
+        (value: RequestType) => definition.requestSerialize(value),
+        (data: Buffer) => definition.responseDeserialize(data) as ResponseType,
         request,
         metadata ?? new grpc.Metadata(),
         (err: grpc.ServiceError | null, response: ResponseType | undefined) => {
@@ -124,6 +145,24 @@ export class GRPCChannelPool {
         },
       );
     });
+  }
+
+  /** A method of `options.service` by proto name, lower-camel name or full path. */
+  private findMethod(
+    method: string,
+  ): grpc.MethodDefinition<unknown, unknown> | undefined {
+    const definition = this.serviceDefinition;
+    if (!definition) return undefined;
+    for (const [name, candidate] of Object.entries(definition)) {
+      if (
+        name === method ||
+        candidate.originalName === method ||
+        candidate.path === method
+      ) {
+        return candidate;
+      }
+    }
+    return undefined;
   }
 
   /**

@@ -1,0 +1,50 @@
+# sinwan-grpc — tracing
+
+> Source: src/tracing.ts · Import: sinwan-grpc (`createTracingServerInterceptor`, `createTracingClientInterceptor`, `GRPCTracingConfig`) · Types: dist/tracing.d.ts
+
+## Purpose
+
+OpenTelemetry spans for gRPC calls, as interceptors: a client span per outgoing call (with the trace context injected into metadata) and a server span per incoming call, with `rpc.*` attributes and the gRPC status. Uses the global `@opentelemetry/api` tracer and propagator, so set up an OpenTelemetry SDK first.
+
+## API
+
+- `createTracingServerInterceptor(config?)` — pass in `listenGRPC({ interceptors })`.
+- `createTracingClientInterceptor(config?)` — pass in `connectGRPC({ interceptors })`.
+- `GRPCTracingConfig` — `{ tracerName? = "sinwan-grpc", spanPrefix? = "grpc", attributes? }`. Span names are `<prefix>.server/<package.Service>/<Method>` and `<prefix>.client/<package.Service>/<Method>` (e.g. `grpc.server/hello.v1.Greeter/SayHello`); attributes `rpc.system`, `rpc.method`, `rpc.grpc.status_code` (on errors).
+
+## How it works
+
+The client interceptor starts a `CLIENT` span, injects its context into the call metadata with the global propagator, and ends it with the call status. The server interceptor extracts the caller's context from the metadata and starts the `SERVER` span as its child (one trace across services); messages and the handler run inside the span's context (with a registered context manager), and the span ends once, with the status (or on cancel).
+
+## Examples
+
+```ts
+// any environment (Bun): with no OpenTelemetry SDK registered the spans are no-ops and calls pass through
+import { Sinwan } from "sinwan-engine";
+import { createTracingClientInterceptor, createTracingServerInterceptor, sinwanGRPC } from "sinwan-grpc";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", { proto, package: "hello.v1", service: "Greeter", methods: { SayHello: () => ({ message: "traced" }) } });
+const server = await app.listenGRPC({ address: "127.0.0.1:0", interceptors: [createTracingServerInterceptor({ attributes: { "service.tier": "api" } })] });
+const client = app.connectGRPC({ proto, package: "hello.v1", service: "Greeter", address: `127.0.0.1:${server.port}`, interceptors: [createTracingClientInterceptor()] });
+console.log((await client.unary<{ name: string }, { message: string }>("SayHello", { name: "x" })).message); // traced
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- Register an OpenTelemetry SDK (tracer provider, W3C propagator, async-hooks context manager) before the first call; without one the interceptors do nothing.
+- Before 1.0.0: server spans were not linked to the caller's trace (the context was never extracted, and the client injected nothing without a context manager), names had a double slash, and a cancelled call could end a span twice.
+
+## Related
+
+- llms.interceptors.txt — composing interceptors

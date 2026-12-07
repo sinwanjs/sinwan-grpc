@@ -1,0 +1,31 @@
+# sinwan-grpc
+
+> gRPC for sinwan-engine apps, on `@grpc/grpc-js`: `app.register(sinwanGRPC)` then `app.grpc(name, { proto, service, methods })`, `app.listenGRPC(options)` and `app.connectGRPC(config)`. Unary and streaming handlers run with a pooled `GrpcContext`, the engine's bus events and hooks; plus a typed client, interceptors, cancellation, propagation, reflection, health, tracing and TLS helpers. Read "Rules" first.
+
+These files describe the `sinwan-grpc` package for coding agents. Each file under `agents/` documents one source file (`agents/llms.<name>.txt` ↔ `src/<name>.ts`), and every `dist/*.d.ts` names its doc in its first line. The engine's docs: `node_modules/sinwan-engine/agents/llms.txt`.
+
+## Rules
+
+- **Setup**: `const app = await Sinwan.create(); app.register(sinwanGRPC);` then `app.grpc(...)` for each service and `await app.listenGRPC({ address })`; `app.stop()` stops the servers. [index](llms.index.txt)
+- **Handlers** take `(ctx, request, call)` (unary, server stream) or `(ctx, call)` (client stream, bidi); stream replies are best returned as (async) generators. [server](llms.server.txt)
+- **Errors**: throw `createGRPCError(grpc.status.X, "safe message")` for expected failures; other errors are `INTERNAL` (or the code of their 4xx `statusCode`), with the message masked when `NODE_ENV=production`. [server](llms.server.txt)
+- **Clients**: set deadlines, `close()` when done. [client](llms.client.txt)
+- **Bind locally or use TLS**: the default is `0.0.0.0:50051`, insecure. [server](llms.server.txt), [tls-rotation](llms.tls-rotation.txt)
+- **1.0.0 changed the API** (see the CHANGELOG): `app.beforeGRPC` and `app.grpc()` chaining are gone from the types; `minSize`, `reconnect.enabled/minBackoffMs`, `grpclb`/`fallbackPolicy` are removed; `formatLoadBalancingTarget(addresses)` builds `ipv4:`/`ipv6:` targets; `GRPCChannelPool.unaryCall` needs `service`. Each doc's Pitfalls note "Before 1.0.0" where it matters.
+
+## Docs
+
+- [index](llms.index.txt): `sinwanGRPC`, the `Sinwan` augmentation, every export
+- [server](llms.server.txt): services, handlers, routes, hooks, listen options, errors
+- [client](llms.client.txt): `GRPCClient`, calls, deadlines, reconnect
+- [health](llms.health.txt): `grpc.health.v1`, `GRPCHealthChecker`
+- [interceptors](llms.interceptors.txt): server/client interceptors
+- [cancellation](llms.cancellation.txt): `cancel()`, `AbortSignal`, `isCallCancelled`
+- [compression](llms.compression.txt): gzip/deflate options
+- [propagation](llms.propagation.txt): deadline and metadata propagation
+- [reflection](llms.reflection.txt): server reflection
+- [grpc-web](llms.grpc-web.txt): the grpc-web proxy
+- [tracing](llms.tracing.txt): OpenTelemetry interceptors
+- [load-balancing](llms.load-balancing.txt): several servers behind one client
+- [tls-rotation](llms.tls-rotation.txt): TLS credentials, certificate watching
+- [channel-pool](llms.channel-pool.txt): a pool of channels

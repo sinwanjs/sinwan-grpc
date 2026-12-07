@@ -1,0 +1,60 @@
+# sinwan-grpc — cancellation
+
+> Source: src/cancellation.ts · Import: sinwan-grpc (`makeAbortablePromise`, `isCallCancelled`, `GRPCAbortablePromise`) · Types: dist/cancellation.d.ts
+
+## Purpose
+
+Cancel client calls (`promise.cancel()`, or an `AbortSignal` in the call options) and let servers notice cancelled calls (`isCallCancelled(call)`) to stop work early.
+
+## API
+
+- `GRPCAbortable` (`{ cancel(): void }`), `GRPCAbortablePromise<T>` = `Promise<T> & GRPCAbortable` — what `client.unary` returns.
+- `makeAbortablePromise(promise, call)` — adds `cancel()` (calls `call.cancel()`).
+- `attachAbortSignal(signal, call)` (internal) — cancels `call` when `signal` aborts (at once if already aborted).
+- `isCallCancelled(call)` — `call.cancelled` (or `destroyed`) of a server call.
+
+## How it works
+
+The client passes `callOptions.signal` to `attachAbortSignal` for every call kind; a cancelled call rejects (or errors) with `CANCELLED` on the client, and the server call emits `cancelled`.
+
+## Examples
+
+```ts
+// any environment (Bun): an AbortSignal cancels the call; the server sees it
+import { Sinwan, type GrpcContext } from "sinwan-engine";
+import { isCallCancelled, sinwanGRPC } from "sinwan-grpc";
+import * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+
+let serverSawCancel = false;
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", { proto, package: "hello.v1", service: "Greeter", methods: {
+  SayHello: async (_ctx: GrpcContext, _request: unknown, call: grpc.ServerUnaryCall<unknown, unknown>) => { await Bun.sleep(200); serverSawCancel = isCallCancelled(call); return { message: "late" }; },
+} });
+const server = await app.listenGRPC({ address: "127.0.0.1:0" });
+const client = app.connectGRPC({ proto, package: "hello.v1", service: "Greeter", address: `127.0.0.1:${server.port}` });
+const controller = new AbortController();
+const call = client.unary("SayHello", { name: "x" }, { signal: controller.signal });
+setTimeout(() => controller.abort(), 50);
+console.log(await call.catch((e: grpc.ServiceError) => grpc.status[e.code])); // CANCELLED
+await Bun.sleep(250);
+console.log(serverSawCancel); // true
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- Cancelling does not stop the server handler: check `isCallCancelled(call)` (or listen to `call.on("cancelled")`) in long handlers.
+
+## Related
+
+- llms.client.txt — call options

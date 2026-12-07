@@ -1,0 +1,73 @@
+# sinwan-grpc — health
+
+> Source: src/health.ts · Import: sinwan-grpc (`GRPCHealthChecker`, `GRPCHealthOptions`, `HealthServingStatus`) · Types: dist/health.d.ts
+
+## Purpose
+
+The standard gRPC health protocol (`grpc.health.v1.Health`: `Check` and `Watch`) that load balancers, Kubernetes probes and service meshes call. `listenGRPC({ health: true })` serves it and marks every registered service `SERVING`; you flip statuses as dependencies come and go.
+
+## API
+
+- `listenGRPC({ health?: boolean | GRPCHealthOptions, healthChecker?: GRPCHealthChecker })` → `handle.healthChecker`.
+- `new GRPCHealthChecker({ initialStatus? = "SERVING" }: GRPCHealthOptions)` — the overall server status (service `""`).
+- `setStatus(service, status)`, `getStatus(service)` (`SERVICE_UNKNOWN` when never set; `NOT_SERVING` after `shutdown()`), `clearStatus(service)`, `shutdown()` (called by `handle.stop()`), `getServiceImplementation()`, static `loadServiceDefinition()`.
+- `HealthServingStatus` — `"UNKNOWN" | "SERVING" | "NOT_SERVING" | "SERVICE_UNKNOWN"`; `healthStatusToNumber(status)`, `numberToHealthStatus(n)` (internal: not exported from the package).
+
+## How it works
+
+`Check` answers the stored status (`NOT_FOUND` for an unknown service); `Watch` streams the current status, then every change, until the client cancels. The service definition is built from a descriptor embedded in the code (no `.proto` file).
+
+## Examples
+
+```ts
+// any environment (Bun): listenGRPC({ health: true }) and a Check call
+import { Sinwan } from "sinwan-engine";
+import { GRPCHealthChecker, sinwanGRPC } from "sinwan-grpc";
+import * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", { proto, package: "hello.v1", service: "Greeter", methods: { SayHello: () => ({ message: "hi" }) } });
+const server = await app.listenGRPC({ address: "127.0.0.1:0", health: true });
+const definition = GRPCHealthChecker.loadServiceDefinition();
+const Health = grpc.makeGenericClientConstructor(definition, "Health");
+const health = new Health(`127.0.0.1:${server.port}`, grpc.credentials.createInsecure());
+const check = (service: string) => new Promise<string>((resolve) => {
+  const method = definition.Check!;
+  health.makeUnaryRequest(method.path, method.requestSerialize, method.responseDeserialize, { service },
+    (error, reply) => resolve(error ? grpc.status[error.code] ?? "?" : JSON.stringify(reply)));
+});
+console.log(await check("hello.v1.Greeter"), await check("other")); // {"status":"SERVING"} NOT_FOUND
+server.healthChecker?.setStatus("hello.v1.Greeter", "NOT_SERVING");
+console.log(await check("hello.v1.Greeter")); // {"status":"NOT_SERVING"}
+health.close();
+await app.stop(true);
+```
+
+```ts
+// any environment (Bun): statuses of a checker on its own
+import { GRPCHealthChecker } from "sinwan-grpc";
+
+const health = new GRPCHealthChecker();
+health.setStatus("orders.v1.Orders", "SERVING");
+health.setStatus("orders.v1.Orders", "NOT_SERVING"); // e.g. the database went away
+console.log(health.getStatus(""), health.getStatus("orders.v1.Orders"), health.getStatus("other")); // SERVING NOT_SERVING SERVICE_UNKNOWN
+health.shutdown();
+console.log(health.getStatus("")); // NOT_SERVING
+```
+
+## Pitfalls
+
+- Before 1.0.0: `health: true` failed with `ENOENT … dist/health.proto` in the published package.
+- Statuses are per process: several servers sharing one checker share them.
+
+## Related
+
+- llms.server.txt — `listenGRPC` options

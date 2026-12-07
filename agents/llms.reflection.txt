@@ -1,0 +1,48 @@
+# sinwan-grpc — reflection
+
+> Source: src/reflection.ts · Import: sinwan-grpc · Types: dist/reflection.d.ts
+
+## Purpose
+
+gRPC server reflection (with `@grpc/reflection`), so tools like `grpcurl` and Postman can list services and describe messages without the `.proto` files: `listenGRPC({ reflection: true })`.
+
+## API
+
+- `createReflectionService(protoPaths, loaderOptions?)` → a `ReflectionService` built from the protos.
+- `addReflectionToServer(server, reflectionService, options?: GRPCReflectionOptions)` — registers it on a `grpc.Server`.
+- `GRPCReflectionOptions` — `{ version?: "v1" | "v1alpha" }`: only that protocol version (default: both).
+- `listenGRPC({ reflection: true | GRPCReflectionOptions })`.
+
+## How it works
+
+`listenGRPC({ reflection: true })` builds one reflection service from the proto files of the services being served and adds it to the server (both reflection protocol versions, as `@grpc/reflection` registers them).
+
+## Examples
+
+```ts
+// any environment (Bun): the services reflection adds to a server
+import { addReflectionToServer, createReflectionService } from "sinwan-grpc";
+import type * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+const added: string[] = [];
+const server: Pick<grpc.Server, "addService"> = { addService: (service: grpc.ServiceDefinition) => { added.push(Object.values(service)[0]?.path.split("/")[1] ?? ""); } };
+addReflectionToServer(server, createReflectionService(proto));
+addReflectionToServer(server, createReflectionService(proto), { version: "v1alpha" });
+console.log(JSON.stringify(added)); // ["grpc.reflection.v1.ServerReflection","grpc.reflection.v1alpha.ServerReflection","grpc.reflection.v1alpha.ServerReflection"]
+```
+
+## Pitfalls
+
+- Before 1.0.0: `version` was ignored (both versions were always served).
+- Reflection exposes your whole API surface: enable it for internal or development servers.
+
+## Related
+
+- llms.server.txt — `reflection` listen option

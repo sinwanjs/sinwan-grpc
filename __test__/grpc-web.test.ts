@@ -234,21 +234,17 @@ describe("grpc-web proxy", () => {
     expect(response.status).toBe(200);
     expect(response.headers["content-type"]).toContain("grpc-web");
 
-    // Parse grpc-web response: first 5 bytes are frame header
+    // Parse grpc-web response: the gRPC message frame is passed through as is
+    // (no second wrapping frame), followed by the trailer frame.
     const flag = response.body.readUInt8(0);
     const length = response.body.readUInt32BE(1);
     expect(flag).toBe(0); // data frame
     expect(length).toBeGreaterThan(0);
+    expect(response.body.readUInt8(5 + length)).toBe(0x80); // trailer frame
+    expect(response.body.subarray(10 + length).toString("utf-8")).toContain("grpc-status:0");
 
-    // The data frame contains the raw gRPC response which itself has a 5-byte frame header
-    const grpcFrame = response.body.subarray(5, 5 + length);
-    const grpcFlag = grpcFrame.readUInt8(0);
-    const grpcLength = grpcFrame.readUInt32BE(1);
-    expect(grpcFlag).toBe(0); // data frame within gRPC
-    expect(grpcLength).toBeGreaterThan(0);
-
-    // The protobuf message inside the gRPC frame
-    const responseData = grpcFrame.subarray(5, 5 + grpcLength);
+    // The protobuf message inside the frame
+    const responseData = response.body.subarray(5, 5 + length);
     // Field 1 (message), wire type 2: 0x0a
     expect(responseData[0]).toBe(0x0a);
 

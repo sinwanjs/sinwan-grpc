@@ -22,10 +22,13 @@ import {
 } from "./compression";
 import {
   runWithPropagationContext,
-  extractDeadlineFromMetadata,
   type GRPCPropagationConfig,
 } from "./propagation";
-import { createReflectionService, addReflectionToServer } from "./reflection";
+import {
+  createReflectionService,
+  addReflectionToServer,
+  type GRPCReflectionOptions,
+} from "./reflection";
 
 export type GRPCProtoPath = string | string[];
 
@@ -124,11 +127,19 @@ export type GRPCBidiStreamHandler<Request = unknown, Response = unknown> = (
   | Iterable<Response>
   | AsyncIterable<Response>;
 
-export type GRPCAnyHandler =
-  | GRPCUnaryHandler<any, any>
-  | GRPCServerStreamHandler<any, any>
-  | GRPCClientStreamHandler<any, any>
-  | GRPCBidiStreamHandler<any, any>;
+/**
+ * Any method handler. One call signature (so handlers written inline in
+ * `methods` get a typed `ctx`), with bivariant parameters (so a handler that
+ * annotates `request: { name: string }` or `call: ServerDuplexStream<…>` is
+ * accepted). Use the kind-specific types to annotate a handler.
+ */
+export type GRPCAnyHandler = {
+  bivarianceHack(
+    ctx: GrpcContext,
+    requestOrCall: unknown,
+    call: unknown,
+  ): unknown;
+}["bivarianceHack"];
 
 export interface GRPCBaseMethodRoute {
   /** Normally inferred from the .proto method definition. */
@@ -180,7 +191,8 @@ export type GRPCMethodRoute =
   | GRPCClientStreamRoute
   | GRPCBidiStreamRoute;
 
-export type GRPCMethodConfig = GRPCAnyHandler | GRPCMethodRoute;
+/** A handler, or a route from `grpcUnary(...)`/`grpcServerStream(...)`/… (typed ones included). */
+export type GRPCMethodConfig = GRPCAnyHandler | GRPCBaseMethodRoute;
 
 export interface GRPCServiceConfig extends GRPCServiceTarget {
   /** Service methods keyed by proto name or lower-camel JS name. */
@@ -220,8 +232,8 @@ export interface GRPCListenOptions {
   compression?: GRPCCompressionConfig;
   /** Deadline and metadata propagation settings. */
   propagation?: GRPCPropagationConfig;
-  /** Enable gRPC server reflection. Default: false. */
-  reflection?: boolean;
+  /** Enable gRPC server reflection (`true`: both versions). Default: false. */
+  reflection?: boolean | GRPCReflectionOptions;
 }
 
 export interface GRPCRouterDefaults {
@@ -258,6 +270,8 @@ export interface GRPCLoadedService {
 interface GRPCRouteEntry {
   name: string;
   config: GRPCServiceConfig;
+  /** Propagation of the server this entry is being served by (per listen). */
+  propagation?: GRPCPropagationConfig;
 }
 
 interface NormalizedMethodRoute {
@@ -272,6 +286,7 @@ interface NormalizedMethodRoute {
 type GRPCServerCallLike = {
   metadata: grpc.Metadata;
   getPeer(): string;
+  getDeadline(): grpc.Deadline;
 };
 
 const DEFAULT_GRPC_HOST = "0.0.0.0";
@@ -432,7 +447,6 @@ export class GRPCRouter {
   private readonly routes = new Map<string, GRPCRouteEntry>();
   private readonly servers: GRPCServerHandle[] = [];
   private defaults: GRPCRouterDefaults;
-  private propagationConfig?: GRPCPropagationConfig;
 
   constructor(defaults: GRPCRouterDefaults = {}) {
     this.defaults = defaults;
@@ -495,7 +509,6 @@ export class GRPCRouter {
     );
 
     const compressionOpts = resolveCompressionOptions(options?.compression);
-    this.propagationConfig = options?.propagation;
 
     const server = new grpc.Server({
       ...this.defaults.serverOptions,
@@ -505,7 +518,8 @@ export class GRPCRouter {
     });
     const serviceNames: string[] = [];
 
-    for (const entry of selectedRoutes) {
+    for (const registered of selectedRoutes) {
+      const entry: GRPCRouteEntry = { ...registered, propagation: options?.propagation };
       const loaded = loadGRPCService({
         proto: entry.config.proto,
         package: entry.config.package,
@@ -548,7 +562,11 @@ export class GRPCRouter {
         protoPaths,
         mergeGRPCLoaderOptions(this.defaults.loader),
       );
-      addReflectionToServer(server, reflectionService);
+      addReflectionToServer(
+        server,
+        reflectionService,
+        typeof options.reflection === "object" ? options.reflection : {},
+      );
     }
 
     const address = this.resolveAddress(options);
@@ -861,7 +879,10 @@ export class GRPCRouter {
       route,
       call,
       undefined,
-      async (ctx) => (route.handler as GRPCClientStreamHandler)(ctx, call),
+      async (ctx) => {
+        keepCallOnIteration(call);
+        return (route.handler as GRPCClientStreamHandler)(ctx, call);
+      },
     );
   }
 
@@ -884,6 +905,7 @@ export class GRPCRouter {
       call,
       undefined,
       async (ctx) => {
+        keepCallOnIteration(call);
         const result = await (route.handler as GRPCBidiStreamHandler)(
           ctx,
           call,
@@ -893,7 +915,11 @@ export class GRPCRouter {
           call.end();
           return;
         }
-        if (route.autoEnd && !isWritableEnded(call)) call.end();
+        if (!route.autoEnd) return;
+        // An event-style handler (call.on("data", …)) returns at once: the
+        // reply is complete only once the client has half-closed too.
+        await waitForInputEnd(call);
+        if (!isWritableEnded(call)) call.end();
       },
     );
   }
@@ -956,8 +982,9 @@ export class GRPCRouter {
       await this.runBeforeHooks(ctx, info, entry, route);
 
       const runHandlerWithPropagation = (): Promise<T> => {
-        if (this.propagationConfig) {
-          const deadline = extractDeadlineFromMetadata(call.metadata);
+        if (entry.propagation) {
+          // grpc-js removes `grpc-timeout` from call.metadata: read the call's deadline.
+          const deadline = deadlineToMs(call.getDeadline());
           return Promise.resolve(
             runWithPropagationContext(
               { deadline, metadata: call.metadata },
@@ -1062,7 +1089,7 @@ export class GRPCRouter {
       console.error("[sinwan:grpc] Unhandled error hook failure:", hookError);
     }
 
-    return toGRPCError(override ?? error);
+    return toGRPCError(override ?? error, true);
   }
 
   private createUnimplementedHandler(
@@ -1200,6 +1227,8 @@ function httpStatusToGRPCStatus(statusCode: number): grpc.status {
   if (statusCode === 403) return grpc.status.PERMISSION_DENIED;
   if (statusCode === 404) return grpc.status.NOT_FOUND;
   if (statusCode === 409) return grpc.status.ABORTED;
+  if (statusCode === 412) return grpc.status.FAILED_PRECONDITION;
+  if (statusCode === 422) return grpc.status.INVALID_ARGUMENT;
   if (statusCode === 429) return grpc.status.RESOURCE_EXHAUSTED;
   if (statusCode === 499) return grpc.status.CANCELLED;
   if (statusCode === 501) return grpc.status.UNIMPLEMENTED;
@@ -1208,7 +1237,16 @@ function httpStatusToGRPCStatus(statusCode: number): grpc.status {
   return grpc.status.INTERNAL;
 }
 
-function toGRPCError(error: unknown): grpc.ServiceError {
+/**
+ * The status sent to the client. A gRPC error (`createGRPCError`, or any
+ * value with a numeric gRPC `code` and a message) is sent as is: it was
+ * written for the client. Anything else is an unexpected error: with
+ * `NODE_ENV=production` its message is masked ("Internal Server Error")
+ * unless it carries a 4xx `statusCode` (a client error), which also picks
+ * the gRPC code (404 → NOT_FOUND, …). Same rule as sinwan-engine's HTTP
+ * error masking, decided here so it does not depend on the engine version.
+ */
+function toGRPCError(error: unknown, mask = false): grpc.ServiceError {
   if (isServiceError(error)) return error;
 
   if (typeof error === "object" && error !== null) {
@@ -1218,20 +1256,57 @@ function toGRPCError(error: unknown): grpc.ServiceError {
       code?: unknown;
       metadata?: unknown;
     };
-    const details =
-      typeof maybe.details === "string"
-        ? maybe.details
-        : typeof maybe.message === "string"
-          ? maybe.message
-          : "gRPC call failed.";
-    const code =
-      typeof maybe.code === "number" ? maybe.code : grpc.status.INTERNAL;
-    const metadata =
-      maybe.metadata instanceof grpc.Metadata ? maybe.metadata : undefined;
-    return createGRPCError(code, details, metadata);
+    if (isGRPCStatusCode(maybe.code)) {
+      const details =
+        typeof maybe.details === "string"
+          ? maybe.details
+          : typeof maybe.message === "string"
+            ? maybe.message
+            : "gRPC call failed.";
+      const metadata =
+        maybe.metadata instanceof grpc.Metadata ? maybe.metadata : undefined;
+      return createGRPCError(maybe.code, details, metadata);
+    }
   }
 
-  return createGRPCError(grpc.status.INTERNAL, String(error));
+  const statusCode = readStatusCode(error);
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
+        ? error.message
+        : String(error);
+  const isClientError =
+    statusCode !== undefined && statusCode >= 400 && statusCode < 500;
+  const production = mask && process.env["NODE_ENV"] === "production";
+  return createGRPCError(
+    statusCode !== undefined ? httpStatusToGRPCStatus(statusCode) : grpc.status.INTERNAL,
+    production && !isClientError ? "Internal Server Error" : message,
+  );
+}
+
+/** A numeric HTTP-style `statusCode` carried by an error, if any. */
+function readStatusCode(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null || !("statusCode" in error)) {
+    return undefined;
+  }
+  return typeof error.statusCode === "number" ? error.statusCode : undefined;
+}
+
+/** A value of the `grpc.status` enum (0–16). */
+function isGRPCStatusCode(value: unknown): value is grpc.status {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 16
+  );
+}
+
+/** A call deadline as epoch milliseconds; `undefined` when there is none. */
+function deadlineToMs(deadline: grpc.Deadline): number | undefined {
+  const ms = deadline instanceof Date ? deadline.getTime() : deadline;
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 function isServiceError(error: unknown): error is grpc.ServiceError {
@@ -1283,6 +1358,38 @@ async function writeIterableToStream<T>(
   for await (const item of toAsyncIterable(iterable)) {
     await writeGRPCMessage(stream, item);
   }
+}
+
+/**
+ * Make `for await (… of call)` (and `collectGRPCStream(call)`) leave the call
+ * open: Node's default Readable iterator destroys the stream when the loop
+ * ends, and a destroyed server call never sends its status.
+ */
+function keepCallOnIteration(call: {
+  iterator(options?: { destroyOnReturn?: boolean }): AsyncIterableIterator<unknown>;
+}): void {
+  Object.defineProperty(call, Symbol.asyncIterator, {
+    configurable: true,
+    value: () => call.iterator({ destroyOnReturn: false }),
+  });
+}
+
+/** Resolves when the client has half-closed (or the call ended otherwise). */
+function waitForInputEnd(call: {
+  readableEnded: boolean;
+  destroyed: boolean;
+  readableFlowing: boolean | null;
+  listenerCount(event: string): number;
+  resume(): unknown;
+  once(event: string, listener: () => void): unknown;
+}): Promise<void> {
+  if (call.readableEnded || call.destroyed) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    for (const event of ["end", "close", "error", "cancelled"]) call.once(event, done);
+    // Nobody reads the input: drain it so "end" can fire.
+    if (call.listenerCount("data") === 0 && call.readableFlowing !== true) call.resume();
+  });
 }
 
 function isWritableEnded(stream: unknown): boolean {

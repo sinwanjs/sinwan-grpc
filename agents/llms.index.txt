@@ -1,0 +1,77 @@
+# sinwan-grpc — index
+
+> Source: src/index.ts · Import: sinwan-grpc · Types: dist/index.d.ts
+
+## Purpose
+
+gRPC for sinwan-engine apps: registers the engine's gRPC provider (built on `@grpc/grpc-js` and `@grpc/proto-loader`) and adds typed overloads to `Sinwan` — `app.grpc(name, service)`, `app.listenGRPC(options)`, `app.connectGRPC(config)`. Everything else (client, health, interceptors, tracing, reflection, grpc-web proxy, TLS, pooling) is exported from here too.
+
+## API
+
+- `sinwanGRPC: SinwanModule` — `app.register(sinwanGRPC)` enables gRPC (calls `registerSinwanGRPC()`).
+- `registerSinwanGRPC()` — registers the provider once per process (later calls do nothing).
+- Module augmentation of `Sinwan` (types only, active once `sinwan-grpc` is imported):
+  - `app.grpc(name, config: GRPCServiceConfig): void` (llms.server.txt);
+  - `app.listenGRPC(options?: GRPCListenOptions)` / `app.listenGRPC(name, options?)` → `Promise<GRPCServerHandle>`;
+  - `app.connectGRPC<S>(config: GRPCClientConfig)` → `GRPCClient<S>` (llms.client.txt).
+- Re-exports, by doc:
+  - llms.server.txt: `GRPCRouter`, `DEFAULT_GRPC_LOADER_OPTIONS`, `collectGRPCStream`, `createGRPCError`, `createGRPCMetadata`, `grpcBidi`, `grpcClientStream`, `grpcServerStream`, `grpcUnary`, `loadGRPCService`, `mergeGRPCLoaderOptions`, `resolveGRPCServerCredentials`, `writeGRPCMessage`; types `GRPCAfterHook`, `GRPCAnyHandler`, `GRPCBaseMethodRoute`, `GRPCBidiStreamHandler`, `GRPCBidiStreamRoute`, `GRPCCallInfo`, `GRPCClientStreamHandler`, `GRPCClientStreamRoute`, `GRPCErrorHook`, `GRPCHook`, `GRPCHooks`, `GRPCListenOptions`, `GRPCLoadedService`, `GRPCMetadataInit`, `GRPCMethodConfig`, `GRPCMethodKind`, `GRPCMethodRoute`, `GRPCProtoPath`, `GRPCRouterDefaults`, `GRPCServerCredentialsInput`, `GRPCServerHandle`, `GRPCServerStreamHandler`, `GRPCServerStreamRoute`, `GRPCServiceConfig`, `GRPCServiceTarget`, `GRPCUnaryHandler`, `GRPCUnaryRoute`.
+  - llms.client.txt: `GRPCClient`, `createGRPCClient`, `resolveGRPCClientCredentials`; types `GRPCCallOptions`, `GRPCClientConfig`, `GRPCClientCredentialsInput`, `GRPCClientStreamCall`, `GRPCReconnectOptions`, `GRPCConnectionState`, `GRPCConnectionListener`.
+  - llms.health.txt: `GRPCHealthChecker`, `GRPCHealthOptions`, `HealthServingStatus`.
+  - llms.interceptors.txt: `composeServerInterceptors`, `composeClientInterceptors`, `createLoggingInterceptor`, `createMetadataInjectionInterceptor`, `GRPCServerInterceptor`, `GRPCClientInterceptor`.
+  - llms.cancellation.txt: `makeAbortablePromise`, `isCallCancelled`, `GRPCAbortablePromise`.
+  - llms.compression.txt: `resolveCompressionOptions`, `GRPCCompressionConfig`, `GRPCCompressionAlgorithm`.
+  - llms.propagation.txt: `runWithPropagationContext`, `getPropagationContext`, `extractDeadlineFromMetadata`, `createPropagationInterceptor`, `GRPCPropagationConfig`, `GRPCPropagationContext`.
+  - llms.reflection.txt: `createReflectionService`, `addReflectionToServer`, `GRPCReflectionOptions`.
+  - llms.grpc-web.txt: `startGRPCWebProxy`, `GRPCWebProxyOptions`, `GRPCWebProxyHandle`.
+  - llms.tracing.txt: `createTracingServerInterceptor`, `createTracingClientInterceptor`, `GRPCTracingConfig`.
+  - llms.load-balancing.txt: `resolveLoadBalancingOptions`, `formatLoadBalancingTarget`, `GRPCLoadBalancingPolicy`, `GRPCLoadBalancingConfig`.
+  - llms.tls-rotation.txt: `readCertData`, `createServerCredentialsFromData`, `createChannelCredentialsFromData`, `watchCertificates`, `GRPCTLSCertPaths`, `GRPCTLSCertData`, `GRPCTLSCertRotationOptions`.
+  - llms.channel-pool.txt: `GRPCChannelPool`, `GRPCChannelPoolStrategy`, `GRPCChannelPoolOptions`.
+
+## How it works
+
+`SinwanGRPCProvider` implements sinwan-engine's `GRPCProvider`: `registerService` → `GRPCRouter.grpc`, `listen` → `GRPCRouter.listen` (one `grpc.Server` per call), `connect` → `GRPCClient.create`, `stop` → stop every server. The engine calls it from `app.grpc`, `app.listenGRPC` (which also moves the lifecycle to `ready`), `app.connectGRPC` and `app.stop()`.
+
+## Examples
+
+```ts
+// any environment (Bun): a unary service and a client in one app
+import { Sinwan } from "sinwan-engine";
+import { sinwanGRPC } from "sinwan-grpc";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", {
+  proto, package: "hello.v1", service: "Greeter",
+  methods: { SayHello: (ctx, request: { name: string }) => ({ message: `Hello ${request.name} from ${ctx.grpc?.method}` }) },
+});
+const server = await app.listenGRPC({ address: "127.0.0.1:0" });
+const client = app.connectGRPC({ proto, package: "hello.v1", service: "Greeter", address: `127.0.0.1:${server.port}` });
+const reply = await client.unary<{ name: string }, { message: string }>("SayHello", { name: "Ana" });
+console.log(reply.message, server.services); // Hello Ana from SayHello [ "hello.v1.Greeter" ]
+client.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `app.register(sinwanGRPC)` before `app.grpc(...)`, and `await Sinwan.create()` before `listenGRPC`.
+- `app.grpc(...)` returns nothing: one call per service, no chaining.
+- Hooks before a call: `hooks.beforeCall` in the service config, or `app.bus.on("grpc:call", …)`.
+- The provider is one per process: two apps in one process share registered services.
+- Before 1.0.0: the type augmentation declared an `app.beforeGRPC(...)` that did not exist and typed `app.grpc()` as returning the app.
+
+## Related
+
+- llms.server.txt — services, handlers, hooks, listen options
+- llms.client.txt — calling services
+- node_modules/sinwan-engine/agents/llms.txt — the app, bus and lifecycle

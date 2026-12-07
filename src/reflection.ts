@@ -11,7 +11,7 @@ import * as protoLoader from "@grpc/proto-loader";
 import { ReflectionService } from "@grpc/reflection";
 
 export interface GRPCReflectionOptions {
-  /** Reflection protocol version. Default: "v1alpha". */
+  /** Serve only this reflection protocol version. Default: both. */
   version?: "v1" | "v1alpha";
 }
 
@@ -22,7 +22,6 @@ export interface GRPCReflectionOptions {
 export function createReflectionService(
   protoPaths: string | string[],
   loaderOptions?: protoLoader.Options,
-  options?: GRPCReflectionOptions,
 ): ReflectionService {
   const paths = Array.isArray(protoPaths) ? protoPaths : [protoPaths];
   const packageDefinition = protoLoader.loadSync(paths, {
@@ -43,6 +42,20 @@ export function createReflectionService(
 export function addReflectionToServer(
   server: Pick<grpc.Server, "addService">,
   reflectionService: ReflectionService,
+  options: GRPCReflectionOptions = {},
 ): void {
-  reflectionService.addToServer(server);
+  const version = options.version;
+  if (!version) {
+    reflectionService.addToServer(server);
+    return;
+  }
+  // Keep only the services of the requested protocol version.
+  reflectionService.addToServer({
+    addService: (service, implementation) => {
+      const path = Object.values(service)[0]?.path ?? "";
+      if (path.startsWith(`/grpc.reflection.${version}.`)) {
+        server.addService(service, implementation);
+      }
+    },
+  });
 }

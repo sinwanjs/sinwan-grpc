@@ -1,6 +1,6 @@
 {
   "name": "sinwan-grpc",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "gRPC support package for sinwan-engine and sinwan-platform — implements GRPCProvider using @grpc/grpc-js",
   "author": "Mohammed Ben Cheikh",
   "licenseFilename": "LICENSE",
@@ -21,23 +21,26 @@
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
     "build": "bun run build.ts",
-    "prepublishOnly": "bun run typecheck && bun run clean && bun run build"
+    "check:agents": "bun run scripts/check-agents.ts",
+    "prepublishOnly": "bun run typecheck && bun run check:agents && bun run test && bun run clean && bun run build"
   },
   "peerDependencies": {
-    "sinwan-engine": ">=3.0.0"
+    "sinwan-engine": ">=4.0.0"
   },
   "dependencies": {
-    "@grpc/grpc-js": "^1.14.4",
+    "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@grpc/reflection": "^1.0.4",
-    "@opentelemetry/api": "^1.9.0"
+    "@opentelemetry/api": "^1.10.0"
   },
   "devDependencies": {
     "@types/bun": "latest",
-    "sinwan-engine": "^3.0.1"
+    "sinwan-engine": "^4.0.0",
+    "typescript": "^6.0.3"
   },
   "files": [
     "dist",
+    "agents",
     "README.md",
     "CONTRIBUTING.md",
     "LICENSE"

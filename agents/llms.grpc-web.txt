@@ -1,0 +1,79 @@
+# sinwan-grpc — grpc-web
+
+> Source: src/grpc-web.ts · Import: sinwan-grpc (`startGRPCWebProxy`, `GRPCWebProxyOptions`, `GRPCWebProxyHandle`) · Types: dist/grpc-web.d.ts
+
+## Purpose
+
+A small HTTP proxy (on `Bun.serve`) that lets browsers call a gRPC server with the grpc-web protocol (`application/grpc-web`, `+proto`, and base64 `application/grpc-web-text`), over one shared HTTP/2 connection to the server.
+
+## API
+
+- `startGRPCWebProxy(options: GRPCWebProxyOptions)` → `Promise<GRPCWebProxyHandle>` (`{ port, close() }`).
+- `GRPCWebProxyOptions` — `{ target ("host:port" of the gRPC server), port? = 8080, host? = "0.0.0.0", corsOrigin? = "*", verbose? = false }`.
+
+## How it works
+
+- `OPTIONS` → `204` with CORS headers (`Access-Control-Allow-Headers` echoes the browser's request, default `content-type, x-grpc-web, x-user-agent, grpc-timeout, authorization`); other methods → `405`; a content type not starting with `application/grpc-web` → `415`; an unreachable target → `502`.
+- A grpc-web `POST` is forwarded with its headers as gRPC metadata (`authorization`, custom keys; transport headers are dropped). The reply's message frames are passed through unchanged, followed by a trailer frame (`grpc-status:N`, `grpc-message:…` percent-encoded, as in gRPC); a trailers-only error reply keeps its status.
+- Every reply has `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`.
+
+## Examples
+
+```ts
+// any environment (Bun): the proxy answers CORS preflights and refuses non-grpc-web requests
+import { startGRPCWebProxy } from "sinwan-grpc";
+
+const proxy = await startGRPCWebProxy({ target: "127.0.0.1:50051", host: "127.0.0.1", port: 0, corsOrigin: "https://app.example.com" });
+const preflight = await fetch(`http://127.0.0.1:${proxy.port}/hello.v1.Greeter/SayHello`, { method: "OPTIONS" });
+console.log(preflight.status, preflight.headers.get("access-control-allow-origin")); // 204 https://app.example.com
+const plain = await fetch(`http://127.0.0.1:${proxy.port}/hello.v1.Greeter/SayHello`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+console.log(plain.status); // 415
+await proxy.close();
+```
+
+```ts
+// any environment (Bun): a grpc-web call (binary frames) through the proxy, with an auth header
+import { Sinwan, type GrpcContext } from "sinwan-engine";
+import { sinwanGRPC, startGRPCWebProxy } from "sinwan-grpc";
+import type * as grpc from "@grpc/grpc-js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const proto = join(mkdtempSync(join(tmpdir(), "proto-")), "greeter.proto");
+writeFileSync(proto, `syntax = "proto3"; package hello.v1;
+service Greeter { rpc SayHello (HelloRequest) returns (HelloReply); }
+message HelloRequest { string name = 1; } message HelloReply { string message = 1; }`);
+const app = await Sinwan.create();
+app.register(sinwanGRPC);
+app.grpc("greeter", { proto, package: "hello.v1", service: "Greeter", methods: {
+  SayHello: (_ctx: GrpcContext, request: { name: string }, call: grpc.ServerUnaryCall<{ name: string }, { message: string }>) =>
+    ({ message: `${request.name} ${call.metadata.get("authorization")[0] ?? "anonymous"}` }),
+} });
+const server = await app.listenGRPC({ address: "127.0.0.1:0" });
+const proxy = await startGRPCWebProxy({ target: `127.0.0.1:${server.port}`, host: "127.0.0.1", port: 0, corsOrigin: "https://app.example.com" });
+const name = new TextEncoder().encode("Ana");
+const message = new Uint8Array([0x0a, name.length, ...name]); // HelloRequest { name: "Ana" }
+const body = new Uint8Array(5 + message.length);
+new DataView(body.buffer).setUint32(1, message.length);
+body.set(message, 5);
+const res = await fetch(`http://127.0.0.1:${proxy.port}/hello.v1.Greeter/SayHello`, {
+  method: "POST", headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1", authorization: "Bearer t" }, body,
+});
+const bytes = new Uint8Array(await res.arrayBuffer());
+const length = new DataView(bytes.buffer).getUint32(1);
+const reply = new TextDecoder().decode(bytes.slice(7, 5 + length)); // skip the field tag and length
+const trailers = new TextDecoder().decode(bytes.slice(10 + length));
+console.log(res.headers.get("access-control-allow-origin"), reply, JSON.stringify(trailers.split("\r\n")[0])); // https://app.example.com Ana Bearer t "grpc-status:0"
+await proxy.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- It binds `0.0.0.0` with `corsOrigin: "*"` by default: set both for production.
+- Before 1.0.0: replies had no CORS headers, the gRPC body was framed twice, error statuses of trailers-only replies were lost, request metadata such as `authorization` was not forwarded, `grpc-web-text` was not decoded, and each request opened its own HTTP/2 connection.
+
+## Related
+
+- llms.server.txt — the gRPC server behind it
